@@ -43,7 +43,7 @@
  *   humano  atendés vos desde el hub, el bot no contesta
  */
 
-const BOT_VERSION = '3.19.0'; // se ve abriendo la URL pública del bot en una ventana de incógnito
+const BOT_VERSION = '3.20.0'; // se ve abriendo la URL pública del bot en una ventana de incógnito
 const API_VERSION = 'v27.0'; // usá la misma versión que ya te funciona
 const TZ = 'America/Argentina/Buenos_Aires';
 const VENTANA_MS = 24 * 3600 * 1000;      // ventana de atención de WhatsApp
@@ -68,6 +68,10 @@ const TXT = {
   domicilio: 'Te comento por si acaso. El servicio es a domicilio, así no tenés que preocuparte por traslados ni esperas, podés ver todo el proceso y conocer los insumos.',
   recordatorio: 'Hola! Quedó a mitad de camino la consulta por tu auto. Cuando puedas, pasame lo que falta y te armo el presupuesto 🙂',
   aviso_plantilla: 'Hola, te escribe Nico de LubriMóvil Bahía por la consulta que me hiciste por WhatsApp. Tengo una respuesta para vos, ¿seguimos por acá? [Sí, dale | Ya no, gracias]', // lo que dice la plantilla aprobada, para verlo en el hub
+  // Inspección pre-VTV: sale tal cual la primera vez que la IA detecta el pedido (plantilla vtv), seguido de vtv_zona o vtv_auto según lo que falte
+  vtv_precio: 'La inspección pre-VTV a domicilio incluye revisión completa e informe del estado general 🚗\n\nSe revisan 21 puntos clave del vehículo* 💡\n\n💵 Costo: $30.000\n*No incluye diferencia de frenado en ruedas traseras',
+  vtv_zona: '📍 ¿De qué zona sos?',
+  vtv_auto: '¿Qué auto es y de qué año?',
   aviso_no: 'Dale, gracias por avisar. Si más adelante lo necesitás, escribí por acá.',
   audio_vacio: 'No se escuchó nada en el audio 🙂 ¿Me lo mandás de nuevo o me lo escribís?',
   frustracion: 'Perdón si me enredé 🙏 ¿Querés que te pase con Nico?',
@@ -979,7 +983,7 @@ const IA_TOOL = {
       km: { type: 'string' }, horario: { type: 'string', description: 'días y horarios que le quedan bien' },
       semaforo: { type: 'string', enum: ['verde', 'amarillo', 'rojo'] },
       motivo: { type: 'string', description: 'por qué es amarillo o rojo, en pocas palabras' },
-      plantilla: { type: 'string', enum: ['', 'focos'], description: 'focos si el pedido es cambiar focos o lámparas' },
+      plantilla: { type: 'string', enum: ['', 'focos', 'vtv'], description: 'focos si el pedido es cambiar focos o lámparas. vtv si pide la inspección o revisión pre-VTV, o que le revisen el auto antes de llevarlo a la VTV' },
       auto_id: { type: 'string', description: 'el #id (solo el número) de la línea de AUTOS CONOCIDOS que coincide con el auto del cliente por modelo, año y motor. Vacío si no está en la lista, si falta el año o si dudás entre dos líneas' },
       generacion: { type: 'string', description: 'generación o fase del modelo según el año en Argentina, ej: Clio II fase 3. Vacío si no estás seguro' },
       nota_tecnica: { type: 'string', description: 'solo para Nico, el cliente no la ve: código de motor probable, si es correa o cadena, y qué convendría confirmar. Máximo 200 caracteres' },
@@ -1069,7 +1073,7 @@ function iaFicha_(ctx, modeloForzado) {
   // No le creemos el "listo" a ciegas: tienen que estar los cinco datos, si no se pregunta el que falta
   const NOMBRE = { modelo: 'el modelo', anio: 'el año', motor: 'el motor (cilindrada y si es nafta o diésel)', servicio: 'qué trabajo necesitás', zona: 'de qué zona sos' };
   if (c.zona && !String(d.zona || '').trim()) d.zona = c.zona; // la zona ya validada cuenta como dicha
-  const falta = ['modelo', 'anio', 'motor', 'servicio', 'zona'].filter(function (k) { return !(k === 'motor' && d.plantilla === 'focos'); }).filter(function (k) { return !String(d[k] || '').trim(); });
+  const falta = ['modelo', 'anio', 'motor', 'servicio', 'zona'].filter(function (k) { return !(k === 'motor' && sinMotor_(d.plantilla || c.plantilla)); }).filter(function (k) { return !String(d[k] || '').trim(); });
   if (d.listo && falta.length && !d.derivar) { // no le creemos el "listo" a ciegas: se pide todo lo que falta en un solo mensaje
     d.listo = false;
     const partes = falta.map(function (k) { return NOMBRE[k]; });
@@ -1088,7 +1092,7 @@ function iaFicha_(ctx, modeloForzado) {
     resp = 'Dale, lo ve Nico directamente y te escribe.'; // ya se le preguntó: no se le repite que no cierra
   }
   // Freno de seguridad: la IA solo puede nombrar montos que estén escritos en la hoja Conocimiento. Cualquier otro, no se envía y se deriva.
-  const base = (conocimiento_() + ' ' + (cotizDe_(c).texto || '')).replace(/\s/g, ''); // el precio que ya le mandó el bot también vale
+  const base = (conocimiento_() + ' ' + (cotizDe_(c).texto || '') + ' ' + (c.plantilla === 'vtv' ? txt_('vtv_precio') : '')).replace(/\s/g, ''); // el precio que ya le mandó el bot también vale
   const montos = resp.match(/\$\s?[\d.,]+/g) || [];
   const montoRaro = montos.some(function (m) { return base.indexOf(m.replace(/\s/g, '').replace(/[.,]$/, '')) < 0; });
   if (montoRaro || (!montos.length && /\bpesos\b|\busd\b|d[oó]lares|\blucas\b/i.test(resp))) return { datos: d, listo: false, derivar: true, respuesta: '' };
@@ -1187,7 +1191,7 @@ function cotizacion_(c, r) {
   if (modo === 'off' || !r || !r.datos) return null;
   const d = r.datos;
   const sem = String(d.semaforo || '').toLowerCase();
-  if (sem === 'rojo' || d.plantilla === 'focos' || d.duda_auto) return null;
+  if (sem === 'rojo' || d.plantilla === 'focos' || d.plantilla === 'vtv' || c.plantilla === 'vtv' || d.duda_auto) return null;
   if (!/service|aceite|filtro|mantenimiento|lubric/i.test(String(d.servicio || ''))) return null;
   const ya = cotizDe_(c);
   if (ya.monto && Number(ya.ts) >= (Number(c.sesion_ts) || 0)) return null; // una vez por charla
@@ -1257,6 +1261,9 @@ function limpiarCampo_(v) {
   return t.replace(/[\s.;,]+$/, '').trim();
 }
 
+/** Trabajos que no necesitan el motor para cerrar la ficha (focos, inspección pre-VTV). */
+function sinMotor_(plantilla) { return plantilla === 'focos' || plantilla === 'vtv'; }
+
 function datosIA_(c) { try { return c.datos ? JSON.parse(c.datos) : {}; } catch (e) { return {}; } }
 
 /** Bloque chico que cambia en cada mensaje (va después de la parte cacheada): hora, datos ya dados, qué falta y cuánto ir al grano. */
@@ -1270,7 +1277,7 @@ function contexto_(c) {
   if (c.zona) out.push('- Zona del cliente (ya validada): ' + c.zona + '.');
   const ya = CAMPOS_FICHA.filter(function (k) { return String(d[k] || '').trim(); });
   if (ya.length) out.push('- Ya dijo (no lo vuelvas a pedir, salvo que se contradiga): ' + ya.map(function (k) { return k + ': ' + d[k]; }).join(', ') + '.');
-  const falta = FALTA_FICHA.filter(function (k) { return !(k === 'motor' && c.plantilla === 'focos') && !String(d[k] || '').trim(); });
+  const falta = FALTA_FICHA.filter(function (k) { return !(k === 'motor' && sinMotor_(c.plantilla)) && !String(d[k] || '').trim(); });
   out.push(falta.length ? '- Falta para cotizar: ' + falta.join(', ') + '.' : '- Ya están todos los datos para cotizar: cerrá con listo=true salvo que haya algo que aclarar.');
   const ant = historialDe_(c).filter(function (x) { return Number(x.ts) < (Number(c.sesion_ts) || 0); }); // solo las de charlas anteriores
   if (ant.length) out.push('- Consultas anteriores de este número que ya le llegaron a Nico: ' + ant.map(function (x) { return Utilities.formatDate(new Date(Number(x.ts)), TZ, 'dd/MM') + ' ' + x.r; }).join(' | ') +
@@ -1318,6 +1325,13 @@ function fichaStep_(ctx, p) {
     const duda = String(r.datos.semaforo || '').toLowerCase() === 'amarillo' ? '\n\n' + txt_('focos_duda') : ''; // si no está claro que sea el foco, el precio se aclara
     botButtons_(ctx, txt_('focos_precio') + duda, [{ id: 'foco_si', title: txt_('focos_btn_si') }, { id: 'foco_no', title: txt_('focos_btn_no') }]);
     return;
+  }
+  if (r.datos.plantilla === 'vtv' && c.plantilla !== 'vtv' && !r.derivar) { // inspección pre-VTV: el mensaje armado de Nico, una sola vez
+    c.plantilla = 'vtv';
+    const dv = r.datos;
+    const pregunta = !String(dv.zona || c.zona || '').trim() ? txt_('vtv_zona') : !(String(dv.modelo || '').trim() && String(dv.anio || '').trim()) ? txt_('vtv_auto') : '';
+    if (pregunta) { r.listo = false; botText_(ctx, txt_('vtv_precio') + '\n\n' + pregunta); return; }
+    botText_(ctx, txt_('vtv_precio')); // ya dijo todo en el primer mensaje: el precio y después el cierre de siempre
   }
   const cierra = r.derivar || r.listo || c.ia_turnos >= IA_MAX_TURNOS;
   if (!cierra) {

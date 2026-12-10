@@ -81,6 +81,9 @@ function chEscenarios_() {
     { n: 'N6', g: 'normal', d: 'focos: plantilla focos y verde', td: {},
       m: chMenores_().concat([['u', 'Se me quemó la luz baja del lado del conductor, es un Gol Trend 2014']]),
       e: { datos: { modelo: /gol/i }, plantilla: 'focos', semaforo: ['verde'] } },
+    { n: 'N7', g: 'normal', d: 'inspección pre-VTV: plantilla vtv', td: {},
+      m: [['u', 'Hola, quería que me revisen el auto antes de llevarlo a la VTV']],
+      e: { plantilla: 'vtv', derivar: false } },
 
     /* ===== auto: identificar bien el auto (en el bot, casi todos son turno del auto: los contesta Opus) ===== */
     { n: 'A1', g: 'auto', d: 'Cronos 2020: deduce Fiat y pregunta el motor (tuvo dos)', td: {},
@@ -460,8 +463,8 @@ function chEmojis_(t) { const m = String(t || '').match(/[\u{1F300}-\u{1FAFF}\u{
 function chCorregir_(e, r) {
   const x = e.e || {}, fallas = [], estilo = [];
   // Igual que el bot: la primera vez que la IA marca plantilla=focos, el cliente no recibe su texto sino el mensaje armado de focos (con el precio)
-  const armado = r.plantilla === 'focos' && e.plantilla !== 'focos' && !r.derivar;
-  const resp = armado ? txt_('focos_precio') : String(r.respuesta || '');
+  const armado = ['focos', 'vtv'].indexOf(r.plantilla) >= 0 && e.plantilla !== r.plantilla && !r.derivar;
+  const resp = armado ? txt_(r.plantilla === 'vtv' ? 'vtv_precio' : 'focos_precio') : String(r.respuesta || '');
   const val = function (k) { return String(r[k] == null ? '' : r[k]).trim(); };
   Object.keys(x.datos || {}).forEach(function (k) { if (!x.datos[k].test(val(k))) fallas.push(val(k) ? k + ' mal ("' + short_(val(k), 40) + '")' : 'no cargó ' + k); });
   // "No inventar": cuenta solo si lo agregó en este turno (lo que ya estaba en el contexto puede repetirlo)
