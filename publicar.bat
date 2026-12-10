@@ -9,7 +9,7 @@ for /f %%b in ('git branch --show-current') do set RAMA=%%b
 if not "%RAMA%"=="main" (echo Estas en %RAMA%, no en main. Cancelado. & goto fin)
 git pull origin main || goto fin
 set VER=
-for /f "tokens=2 delims='" %%v in ('findstr /B /C:"const BOT_VERSION" C*digo.js') do set VER=%%v
+for /f "tokens=2 delims='" %%v in ('type C*digo.js 2^>nul ^| findstr /B /C:"const BOT_VERSION"') do set VER=%%v
 if "%VER%"=="" (echo No encontre BOT_VERSION en Codigo.js. & goto fin)
 echo Version a publicar: %VER%
 if "%WH%"=="%APP%" (echo Webhook y hub son la misma implementacion: se publica una sola.) else (echo Webhook y hub son implementaciones distintas: se publican las dos.)
