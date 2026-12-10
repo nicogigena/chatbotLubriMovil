@@ -46,3 +46,9 @@ Los archivos son los que baja `clasp pull` (por eso `.js` en vez de `.gs`). No a
 - **La IA no decide sola:** el código no le cree el `listo` si faltan datos, frena montos que no estén en la hoja Conocimiento, y decide cuándo contesta Opus (la primera vez que aparece el auto).
 - **Gasto:** cada llamada queda en la hoja `IA`. Hay tope mensual (`IA_TOPE_USD`) y tope por cliente por día; al llegar, el bot sigue con el flujo fijo.
 - **Versión:** `BOT_VERSION` en `Código.js`. Subila en cada cambio.
+
+## 6. Publicar
+
+- `guardar.bat`: `git pull` de `main` y `clasp push` (sube el código al editor, sin deploy).
+- `publicar.bat`: lo mismo y además crea una versión y deploya. Lee los IDs de `ids.bat` (`set WH=...`, `set APP=...`), que **no va al repo**: el repo es público y con el ID del webhook cualquiera le puede mandar mensajes falsos al bot (`doPost` no verifica firma).
+- Si `WH` y `APP` son iguales (webhook y hub en la misma implementación), publica una sola. Si son distintos, el hub sale con el manifiesto cambiado a `MYSELF` (Solo yo). Nunca `USER_ACCESSING` con el `isOwner_()` actual.
