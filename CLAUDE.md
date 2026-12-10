@@ -1,0 +1,47 @@
+# CLAUDE.md: bot de WhatsApp de LubriMóvil Bahía
+
+Leé esto antes de tocar código.
+
+## 1. Qué es
+
+- **Qué es:** un bot de WhatsApp para LubriMóvil Bahía, el service mecánico a domicilio de Nico en Bahía Blanca. Más un **Hub**: una web app al estilo WhatsApp Web donde Nico ve los chats y contesta.
+- **Stack:** Meta WhatsApp Cloud API, Google Apps Script (V8) y Google Sheets como base de datos. IA: Claude (Haiku conversa; Opus contesta el "turno del auto"; Sonnet es el respaldo). Gemini transcribe audios. Avisos por MailApp.
+- **Qué hace el bot:** arma la ficha del cliente (modelo, año, motor, trabajo, zona), pone un semáforo (verde, amarillo, rojo), manda el precio del service si el auto está en la hoja `cars` con presupuesto, y le pasa el chat a Nico.
+- El bot del consultorio de la Dra. Adriana Angel (`nicogigena/chatBotAdriAngelCardio`) nació de este y comparte la infraestructura: webhook, cola, hub, topes de gasto y avisos por mail.
+
+## 2. Cómo trabajar con Nico
+
+- Respondé siempre en español rioplatense.
+- **Sin rayas largas** (el carácter U+2014), ni en respuestas, ni en comentarios, ni en textos para clientes.
+- En respuestas largas o de análisis, abrí con **TLDR** y cerrá con **"Recomendación:"**.
+- No expliques cómo publicar (pegar archivos, nueva versión, disparadores) salvo que lo pida.
+- Cuando cambie una regla de la hoja Reglas, pasale la regla completa, no solo la parte modificada.
+- Los textos para clientes: con voseo, cortos y sin sonar a robot. El bot es el asistente y el trabajo lo hace Nico: nunca "hacemos", "lo hago" ni "tomo el trabajo".
+
+## 3. Seguridad
+
+- **Nunca al repo:** datos de clientes (nombres, teléfonos, patentes) ni filas de las hojas Chats, Mensajes o IA. En ejemplos y pruebas usá datos inventados.
+- **Secretos solo en Propiedades del script:** `WA_TOKEN`, `VERIFY_TOKEN`, `ANTHROPIC_KEY`, `GEMINI_KEY`, `CLAVE_*`. Nunca en el código ni en una hoja.
+- **Acceso al hub:** `isOwner_()` compara el usuario activo con el efectivo. Eso solo protege si el hub se abre desde una implementación "Solo yo" (ejecutar como yo, acceso solo yo). En el bot de AdriAngel esa comparación se reemplazó por una lista blanca (`HUB_USERS`) porque allá el hub corre como "usuario que accede". Si alguna vez cambia la implementación del hub, revisar esto.
+
+## 4. Archivos
+
+Los archivos son los que baja `clasp pull` (por eso `.js` en vez de `.gs`). No agregues copias con otro nombre (por ejemplo `Code.gs` al lado de `Código.js`): `clasp push` subiría las dos y Apps Script falla por funciones repetidas. `.claspignore` sube solo `*.js`, `*.html` y `appsscript.json`.
+
+| Archivo | Qué es |
+|---|---|
+| `Código.js` | Todo el bot: webhook (`doPost`, `doGet`), cola con candado, flujo de botones, IA (`iaFicha_`, `systemIA_`), cotización, recordatorios, audios y las funciones `hub*`. |
+| `Hub.html` | El hub (HTML, CSS y JS en un solo archivo). Lo sirve `doGet`. |
+| `Examencharla.js` | Examen de la charla: unos 60 escenarios contra la IA real con el mismo prompt del bot. Entradas: `charlaExamen`, `charlaOpusDondeFalla`, `charlaRepaso` (propiedad `CH_SOLO`). Resultado en las hojas `Charla_examen` y `Charla_resumen`. |
+| `Examen.js` | Examen de autos: le pregunta a cada modelo los motores de cada auto de la hoja `cars` y los compara. Entrada: `examenAutos`. |
+| `appsscript.json` | Manifiesto: zona horaria de Buenos Aires, V8, web app pública (es la del webhook). |
+
+## 5. Cómo está armado
+
+- **Estados del chat:** `bot` (menú), `ficha` (la IA pide datos), `zona` (anuncios en modo zona), `humano` (atiende Nico, el bot calla). Un chat `humano` vuelve al bot a las 48 h sin actividad.
+- **Candado y cola:** todo lo que toca la planilla corre con `LockService`. Si el candado está ocupado, el webhook va a la hoja `Cola` y lo procesa el disparador `colaWebhook` (cada minuto). Nunca se pierde un mensaje.
+- **Espera:** el bot espera `ESPERA_SEG` (5 s) antes de contestar un texto, por si el cliente manda varios mensajes seguidos (`iaDiferida_`).
+- **Textos fijos:** viven en la hoja `Textos`. En el código, `TXT` solo trae los nuevos de cada versión: `setup` los agrega a la hoja si faltan.
+- **La IA no decide sola:** el código no le cree el `listo` si faltan datos, frena montos que no estén en la hoja Conocimiento, y decide cuándo contesta Opus (la primera vez que aparece el auto).
+- **Gasto:** cada llamada queda en la hoja `IA`. Hay tope mensual (`IA_TOPE_USD`) y tope por cliente por día; al llegar, el bot sigue con el flujo fijo.
+- **Versión:** `BOT_VERSION` en `Código.js`. Subila en cada cambio.
