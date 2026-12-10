@@ -14,6 +14,7 @@ Leé esto antes de tocar código.
 - Respondé siempre en español rioplatense.
 - **Sin rayas largas** (el carácter U+2014), ni en respuestas, ni en comentarios, ni en textos para clientes.
 - En respuestas largas o de análisis, abrí con **TLDR** y cerrá con **"Recomendación:"**.
+- **Git: todo directo en `main`.** Commit y push siempre a `main`, sin ramas aparte, para que `git pull` en la compu de Nico no tenga sorpresas.
 - No expliques cómo publicar (pegar archivos, nueva versión, disparadores) salvo que lo pida.
 - Cuando cambie una regla de la hoja Reglas, pasale la regla completa, no solo la parte modificada.
 - Los textos para clientes: con voseo, cortos y sin sonar a robot. El bot es el asistente y el trabajo lo hace Nico: nunca "hacemos", "lo hago" ni "tomo el trabajo".
