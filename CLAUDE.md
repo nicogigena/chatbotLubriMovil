@@ -49,6 +49,7 @@ Los archivos son los que baja `clasp pull` (por eso `.js` en vez de `.gs`). No a
 
 ## 6. Publicar
 
+- clasp tiene varias cuentas en la compu de Nico: la de este bot es `lubrimovilbahia@gmail.com` (`--user lubri`); la de por defecto es la de AdriAngel. Todo comando de clasp de este repo lleva `--user lubri` (los `.bat` lo usan con `CU`).
 - `guardar.bat`: `git pull` de `main` y `clasp push` (sube el código al editor, sin deploy).
 - `publicar.bat`: lo mismo y además crea una versión y deploya. Lee los IDs de `ids.bat` (`set WH=...`, `set APP=...`), que **no va al repo**: el repo es público y con el ID del webhook cualquiera le puede mandar mensajes falsos al bot (`doPost` no verifica firma).
 - Si `WH` y `APP` son iguales (webhook y hub en la misma implementación), publica una sola. Si son distintos, el hub sale con el manifiesto cambiado a `MYSELF` (Solo yo). Nunca `USER_ACCESSING` con el `isOwner_()` actual.
