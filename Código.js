@@ -43,7 +43,7 @@
  *   humano  atendés vos desde el hub, el bot no contesta
  */
 
-const BOT_VERSION = '3.18.0'; // se ve abriendo la URL pública del bot en una ventana de incógnito
+const BOT_VERSION = '3.19.0'; // se ve abriendo la URL pública del bot en una ventana de incógnito
 const API_VERSION = 'v27.0'; // usá la misma versión que ya te funciona
 const TZ = 'America/Argentina/Buenos_Aires';
 const VENTANA_MS = 24 * 3600 * 1000;      // ventana de atención de WhatsApp
@@ -114,7 +114,7 @@ const H_IA = ['ts', 'wa_id', 'tokens_in', 'tokens_out', 'usd', 'ok', 'detalle', 
 const LIMITE_MSG_HORA = 30;   // mensajes de un mismo número por hora; pasado eso el bot deja de contestarle y te avisa
 const LIMITE_IA_DIA = 15;     // llamadas a la IA por número en 24 h; pasado eso sigue el flujo fijo y te deriva
 const H_ERRORES = ['fecha', 'wa_id', 'origen', 'codigo', 'detalle'];
-const H_ZONAS = ['zona', 'alias', 'aviso'];
+const H_ZONAS = ['zona', 'alias', 'aviso', 'atiende', 'consultas', 'ultima_vez']; // se llena sola con las zonas que dicen los clientes (anotarZona_). atiende = no: el modo zona de los anuncios deriva a Nico
 const SOLO_SALUDO = /^\s*[¡!]*\s*(hola|holis?|buenas|buen d[ií]a|buenos d[ií]as|buenas tardes|buenas noches|hey|ola)[\s!.,¡?]*$/i;
 const PALABRAS_SERVICE = /service|servicio|cotiz|presupuesto|precio|cu[aá]nto|sale|cuesta|aceite|filtro|freno|cambio de|correa|bater[ií]a|amortiguador|embrague/i;
 
@@ -190,6 +190,7 @@ function initSheets_(ss) {
     z.setFrozenRows(1);
   }
   z.getRange(1, 1, 1, H_ZONAS.length).setValues([H_ZONAS]).setFontWeight('bold');
+  z.getRange('D2:D1000').setDataValidation(SpreadsheetApp.newDataValidation().requireValueInList(['si', 'no'], true).build());
   let tx = ss.getSheetByName('Textos');
   if (!tx) {
     tx = ss.insertSheet('Textos');
@@ -715,10 +716,11 @@ function onInbound_(ctx, m, p) {
   if (c.estado === 'zona') {
     const z = buscarZona_(p.texto);
     c.zona = z.nombre || short_(p.texto, 60);
+    anotarZona_(c.wa_id, z.nombre || p.texto);
     if (!z.ok) {
       c.estado = 'humano';
       botText_(ctx, txt_('zonaNo'));
-      notify_(ctx, 'Zona fuera de la base', p);
+      notify_(ctx, 'Zona que no atendés (hoja Zonas)', p);
       pruebaAviso_(ctx);
       return;
     }
@@ -1054,6 +1056,7 @@ function iaFicha_(ctx, modeloForzado) {
   const dudaAntes = !!prev.duda;
   if (dudaAntes || (d.duda_auto && String(d.servicio || '').trim())) guardar.duda = 1; // ya se le preguntó una vez por el auto que no cierra (con el trabajo ya dicho)
   c.datos = JSON.stringify(guardar);
+  if (guardar.zona && norm_(guardar.zona) !== norm_(prev.zona)) anotarZona_(c.wa_id, guardar.zona);
   // Turno del auto: la primera vez que aparece el auto (modelo y año o motor), ese turno lo contesta el modelo fuerte. Lo decide el código, no la IA.
   const clave = String(d.modelo || '').trim() && (String(d.anio || '').trim() || String(d.motor || '').trim()) ? norm_([d.modelo, d.anio].join(' ')) : '';
   const fuerte = iaTecnicoModelo_();
@@ -1365,24 +1368,57 @@ function norm_(t) {
 }
 
 /**
- * Compara el texto del cliente con la hoja "Zonas" (columna A: zona, B: alias separados por coma, C: aviso opcional,
- * ej. "Esa zona lleva $5.000 de traslado"). Sin acentos ni mayúsculas.
- * Si la hoja está vacía no filtra nada (acepta cualquier zona), para no derivar a todo el mundo por error.
+ * Compara el texto del cliente con la hoja "Zonas" (A: zona, B: alias separados por coma, C: aviso opcional, ej. "Esa zona lleva $5.000 de traslado",
+ * D: atiende si/no). Sin acentos ni mayúsculas. La hoja se llena sola (anotarZona_), así que una zona que no está se acepta igual:
+ * solo deriva a Nico una zona marcada atiende = no.
  */
 function buscarZona_(texto) {
   const sh = sheet_('Zonas');
   const n = sh.getLastRow();
   if (n < 2) return { ok: true, nombre: '', aviso: '' };
+  const vals = sh.getRange(2, 1, n - 1, 4).getValues();
+  const i = zonaFila_(vals, texto);
+  if (i < 0) return { ok: true, nombre: '', aviso: '' };
+  return { ok: norm_(vals[i][3]) !== 'no', nombre: String(vals[i][0]), aviso: String(vals[i][2] || '') };
+}
+
+/** Índice de la fila de Zonas cuyo nombre o alguno de sus alias aparece en el texto, o -1. */
+function zonaFila_(vals, texto) {
   const t = ' ' + norm_(texto) + ' ';
-  const vals = sh.getRange(2, 1, n - 1, 3).getValues();
   for (let i = 0; i < vals.length; i++) {
     const nombres = [vals[i][0]].concat(String(vals[i][1] || '').split(','));
     for (let j = 0; j < nombres.length; j++) {
       const k = norm_(nombres[j]);
-      if (k && t.indexOf(' ' + k + ' ') >= 0) return { ok: true, nombre: String(vals[i][0]), aviso: String(vals[i][2] || '') };
+      if (k && t.indexOf(' ' + k + ' ') >= 0) return i;
     }
   }
-  return { ok: false, nombre: '', aviso: '' };
+  return -1;
+}
+
+/**
+ * Base de zonas: cada zona que dice un cliente suma una consulta en la hoja Zonas; si no está (ni como alias), se agrega una fila.
+ * Un mismo chat cuenta una sola vez por zona cada 12 h. Para juntar dos nombres del mismo barrio, poné uno como alias del otro y borrá la fila repetida.
+ * Corre con el candado tomado. Nunca frena al bot: si falla, queda en Errores.
+ */
+function anotarZona_(wa, zona) {
+  try {
+    zona = String(zona || '').replace(/\s+/g, ' ').trim();
+    const k = norm_(zona);
+    if (!k || k.length > 50 || /\b(19[89]\d|20[0-3]\d)\b/.test(k)) return; // un mensaje entero con el auto no es una zona
+    const cache = CacheService.getScriptCache(), ck = 'zn_' + wa + '_' + k.replace(/ /g, '_').slice(0, 60);
+    if (cache.get(ck)) return;
+    cache.put(ck, '1', 43200);
+    const sh = sheet_('Zonas');
+    const n = sh.getLastRow();
+    const vals = n >= 2 ? sh.getRange(2, 1, n - 1, H_ZONAS.length).getValues() : [];
+    const i = zonaFila_(vals, zona);
+    if (i >= 0) {
+      sh.getRange(i + 2, 5, 1, 2).setValues([[(Number(vals[i][4]) || 0) + 1, new Date()]]);
+      return;
+    }
+    const nombre = zona.charAt(0).toUpperCase() + zona.slice(1);
+    sh.appendRow([sinFormula_(nombre), '', '', '', 1, new Date()]);
+  } catch (e) { logError_(wa, 'zonas', 'error', short_(String(e), 300)); }
 }
 
 /** Texto del bot. Si trae "||" son varios mensajes; los cortos se juntan en uno (ver juntarPartes_): cada mensaje se cobra. */
@@ -2771,6 +2807,7 @@ function recuperarDicho_(c) {
     if (v && !String(d[k] || '').trim()) { d[k] = short_(v, 80); suma.push(k + ': ' + d[k]); }
   });
   if (suma.length) c.datos = JSON.stringify(d);
+  if (r && d.zona && suma.some(function (x) { return x.indexOf('zona: ') === 0; })) anotarZona_(c.wa_id, d.zona);
   c._ctxExtra = (c._ctxExtra || []).concat(suma.length
     ? ['- El cliente dice que ya te dio un dato, y tiene razón: estaba en la charla (' + suma.join(', ') + '). Disculpate corto ("Tenés razón, perdón") y seguí con lo que falte, sin volver a pedirlo.']
     : ['- El cliente dice que ya te dio un dato. Revisá la charla antes de pedir algo: si está, usalo y disculpate corto; si de verdad no está, decile que no te quedó registrado y pedilo una sola vez.']);
