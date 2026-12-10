@@ -43,7 +43,7 @@
  *   humano  atendés vos desde el hub, el bot no contesta
  */
 
-const BOT_VERSION = '3.20.0'; // se ve abriendo la URL pública del bot en una ventana de incógnito
+const BOT_VERSION = '3.20.1'; // se ve abriendo la URL pública del bot en una ventana de incógnito
 const API_VERSION = 'v27.0'; // usá la misma versión que ya te funciona
 const TZ = 'America/Argentina/Buenos_Aires';
 const VENTANA_MS = 24 * 3600 * 1000;      // ventana de atención de WhatsApp
@@ -1244,6 +1244,12 @@ function enviarConBotones_(ctx, partes) {
 }
 
 /** ¿Ya salió el precio en esta charla? (el mensaje del precio ya trae lo del domicilio: no se repite al cerrar) */
+/** ¿En esta charla ya se le dijo que es a domicilio (el bot, vos o la respuesta que sale ahora)? Para no repetir el texto domicilio. */
+function yaHabloDomicilio_(c, textoAhora) {
+  if (/domicilio/i.test(String(textoAhora || ''))) return true;
+  try { return CacheService.getScriptCache().get('dom_' + c.wa_id) === String(Number(c.sesion_ts) || 0); } catch (x) { return false; }
+}
+
 function cotizoEnCharla_(c) { const z = cotizDe_(c); return !!(z.monto && !z.sombra && Number(z.ts) >= (Number(c.sesion_ts) || 0)); }
 
 const CAMPOS_FICHA = ['marca', 'modelo', 'anio', 'motor', 'servicio', 'zona', 'km', 'horario'];
@@ -1278,7 +1284,7 @@ function contexto_(c) {
   const ya = CAMPOS_FICHA.filter(function (k) { return String(d[k] || '').trim(); });
   if (ya.length) out.push('- Ya dijo (no lo vuelvas a pedir, salvo que se contradiga): ' + ya.map(function (k) { return k + ': ' + d[k]; }).join(', ') + '.');
   const falta = FALTA_FICHA.filter(function (k) { return !(k === 'motor' && sinMotor_(c.plantilla)) && !String(d[k] || '').trim(); });
-  out.push(falta.length ? '- Falta para cotizar: ' + falta.join(', ') + '.' : '- Ya están todos los datos para cotizar: cerrá con listo=true salvo que haya algo que aclarar.');
+  out.push(falta.length ? '- Falta para cotizar: ' + falta.join(', ') + '.' : '- Ya están todos los datos para cotizar: cerrá con listo=true salvo que haya algo que aclarar. Si el auto no está marcado [con precio] o el trabajo no es el service de aceite, al cerrar decí que Nico le pasa el presupuesto (no solo "para coordinar"), sin repetir lo del domicilio si ya se lo dijiste.');
   const ant = historialDe_(c).filter(function (x) { return Number(x.ts) < (Number(c.sesion_ts) || 0); }); // solo las de charlas anteriores
   if (ant.length) out.push('- Consultas anteriores de este número que ya le llegaron a Nico: ' + ant.map(function (x) { return Utilities.formatDate(new Date(Number(x.ts)), TZ, 'dd/MM') + ' ' + x.r; }).join(' | ') +
     '. Si pregunta por una de esas o dice que no le contestaron, no le pidas los datos de nuevo: decile que Nico ya la tiene y derivá (derivar=true). Si pide algo nuevo, seguí normal y no las menciones.');
@@ -1353,7 +1359,7 @@ function fichaStep_(ctx, p) {
   const salen = [(r.listo || r.derivar) && r.respuesta ? r.respuesta : txt_('gracias')];
   if (cotF) partesCotizacion_(ctx, cotF).forEach(function (x) { salen.push(x); });
   const sem = String(r.datos.semaforo || '').toLowerCase();
-  if (r.datos.insumos && sem !== 'rojo' && !cotizoEnCharla_(c)) salen.push(txt_('domicilio')); // al cerrar un trabajo con insumos: el plus del domicilio (si ya salió el precio, ya lo dijo)
+  if (r.datos.insumos && sem !== 'rojo' && !cotizoEnCharla_(c) && !yaHabloDomicilio_(c, salen[0])) salen.push(txt_('domicilio')); // al cerrar un trabajo con insumos: el plus del domicilio (si ya salió el precio, ya lo dijo)
   botText_(ctx, salen.join('||')); // los cortos salen juntos en un solo mensaje
   notify_(ctx, r.derivar ? 'La IA te deriva este chat' : 'Ficha recibida' + (sem === 'rojo' ? ' (ROJO)' : sem === 'amarillo' ? ' (amarillo)' : ''), p);
   pruebaAviso_(ctx);
@@ -1419,6 +1425,7 @@ function anotarZona_(wa, zona) {
     zona = String(zona || '').replace(/\s+/g, ' ').trim();
     const k = norm_(zona);
     if (!k || k.length > 50 || /\b(19[89]\d|20[0-3]\d)\b/.test(k)) return; // un mensaje entero con el auto no es una zona
+    if (/\b\d{3,5}\b/.test(k)) return; // "Zapiola 3100" es una dirección, no un barrio: no va a la base de zonas
     const cache = CacheService.getScriptCache(), ck = 'zn_' + wa + '_' + k.replace(/ /g, '_').slice(0, 60);
     if (cache.get(ck)) return;
     cache.put(ck, '1', 43200);
@@ -1589,6 +1596,7 @@ function botonViejo_(m, p) {
 function out_(ctx, tipo, texto, resp, autor) {
   const ts = Date.now();
   try { if (resp.ok) CacheService.getScriptCache().put('ultout_' + ctx.c.wa_id, JSON.stringify({ a: autor, t: String(texto || '').slice(-300) }), 21600); } catch (x) {}
+  try { if (resp.ok && /domicilio/i.test(String(texto || ''))) CacheService.getScriptCache().put('dom_' + ctx.c.wa_id, String(Number(ctx.c.sesion_ts) || 0), 21600); } catch (x) {}
   logMsg_({ ts: ts, wa_id: ctx.c.wa_id, dir: 'out', autor: autor, tipo: tipo, texto: texto, msg_id: resp.id, estado: resp.ok ? 'sent' : 'failed' });
   if (!resp.ok) {
     logError_(ctx.c.wa_id, 'envío (' + tipo + ')', resp.code, resp.error);
