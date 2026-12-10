@@ -113,6 +113,25 @@
   .inrow{display:flex;gap:8px;align-items:flex-end}
   #txt{flex:1;resize:none;border:1px solid #c9d0d4;border-radius:12px;padding:10px 12px;font:inherit;font-size:15px;max-height:140px;min-height:44px;outline:none;background:#fff}
   #send{height:44px;padding:0 18px}
+  .btn.icono{height:44px;padding:0 10px;font-size:17px}
+  .btn.icono.grabando{background:var(--red);color:#fff;border-color:var(--red);font-size:13px}
+  #sugerido{display:none;background:#eef6ff;border:1px solid #b9d4f5;color:#1f4f8f;border-radius:8px;padding:6px 10px;font-size:12.5px;margin-bottom:7px}
+  #sugerido button,#progList button{background:none;border:0;color:var(--red);text-decoration:underline;cursor:pointer;padding:0;font:inherit;font-size:12.5px}
+  #dictInfo{display:none;color:var(--muted);font-size:12.5px;margin-bottom:6px}
+  #progbox{display:none;background:#fff;border:1px solid #c9d0d4;border-radius:12px;padding:10px 12px;font-size:13.5px;margin-bottom:8px}
+  #progbox .t{font-weight:700;margin-bottom:6px}
+  #progbox .d{color:var(--muted);font-size:12.5px;line-height:1.4;margin-top:6px}
+  #progbox .fila{display:flex;gap:8px;align-items:center;flex-wrap:wrap}
+  #progbox input{border:1px solid #c9d0d4;border-radius:8px;padding:7px 9px;font:inherit;font-size:14px}
+  #progList .it{border-top:1px solid var(--line);padding:6px 0;font-size:13px;white-space:pre-wrap}
+  #progList .it .q{color:var(--muted);font-size:12px}
+  .reacv{display:inline-block;background:#fff;border:1px solid var(--line);border-radius:999px;padding:0 6px;font-size:14px;margin-top:3px}
+  .reacbtn{background:none;border:0;cursor:pointer;color:var(--muted);font-size:13px;padding:0 4px 0 0;opacity:.7}
+  .reacbtn:hover{opacity:1}
+  .reacbar{display:flex;gap:4px;margin-top:4px;flex-wrap:wrap}
+  .reacbar button{border:1px solid var(--line);background:#fff;border-radius:999px;padding:2px 7px;font-size:16px;cursor:pointer}
+  .reacbar button.quitar{font-size:12px;color:var(--muted)}
+  #avisoVersion{background:#fdecec;color:#7a1610;border-bottom:2px solid #b42318;padding:8px 14px;font-size:13.5px;font-weight:600}
   #err{display:none;background:#ffe3e1;color:#8c1a14;border-radius:8px;padding:8px 10px;font-size:13px;margin-bottom:7px}
   #conn{display:none;background:#ffe3e1;color:#8c1a14;padding:6px 12px;font-size:13px;text-align:center}
   #placeholder{flex:1;display:flex;align-items:center;justify-content:center;color:var(--muted);text-align:center;padding:30px}
@@ -176,10 +195,22 @@
           </div>
         </div>
         <div id="composer">
+          <div id="sugerido">Texto pulido por la IA: revisalo antes de enviar. <button type="button" id="deshacer">Volver a lo que escribí</button></div>
+          <div id="dictInfo"></div>
+          <div id="progbox">
+            <div class="t">Programar el mensaje que escribiste</div>
+            <div class="fila"><input type="datetime-local" id="progCuando"> <button class="btn primary" id="progOk" type="button">Programar</button> <button class="btn" id="progX" type="button">Cerrar</button></div>
+            <div class="d">Sale solo a esa hora. Si para entonces pasaron más de 24 h desde su último mensaje, sale el aviso y tu mensaje queda guardado hasta que responda.</div>
+            <div id="progList"></div>
+          </div>
           <div class="inrow">
-            <textarea id="txt" rows="1" placeholder="Escribí un mensaje"></textarea>
+            <button class="btn icono" id="mic" type="button" title="Dictar el mensaje">🎤</button>
+            <textarea id="txt" rows="1" placeholder="Escribí o dictá un mensaje"></textarea>
+            <button class="btn icono" id="pulir" type="button" title="Pulir con la IA (no envía nada)">✨</button>
+            <button class="btn icono" id="prog" type="button" title="Programar para más tarde">⏰</button>
             <button class="btn primary" id="send">Enviar</button>
           </div>
+          <input type="file" id="archivoAudio" accept="audio/*" style="display:none">
         </div>
       </div>
     </div>
@@ -191,6 +222,7 @@
   var TZ = 'America/Argentina/Buenos_Aires';
   var chats = [], cur = null, msgs = [], ver = null, filter = 'all', q = '', quick = [], sending = false, skip = 0;
   var pend = [], pendN = 0, confirmados = {}; // mensajes que escribiste y todavía se están enviando (se muestran al instante)
+  var REACCIONES = ['👍', '❤️', '😂', '🙏', '👌'], REAC_LOCAL = {}, reacAbierta = ''; // reacciones: las tuyas se ven al instante
   var $ = function(id){ return document.getElementById(id); };
   var run = function(){ return google.script.run; };
 
@@ -466,7 +498,13 @@
       if (m.media_id) bub.appendChild(mediaBlock(m, auto[m.media_id]));
       if (m.texto){ var tx = el('div', 'tx'); linkify(tx, m.texto); bub.appendChild(tx); }
       else if (!m.media_id){ bub.appendChild(el('div', 'tx', '[' + m.tipo + ']')); }
-      var meta = el('div', 'meta'); meta.appendChild(el('span', null, fmtTime(m.ts)));
+      var reac = '', puedeReac = m.dir === 'in' && /^wamid\./.test(m.id || '');
+      if (m.dir === 'in') reac = REAC_LOCAL[m.id] !== undefined ? REAC_LOCAL[m.id] : ((String(m.estado || '').match(/^reac:(.+)$/) || [])[1] || '');
+      if (reac){ var rv = el('div'); rv.appendChild(el('span', 'reacv', reac)); bub.appendChild(rv); }
+      if (puedeReac && reacAbierta === m.id) bub.appendChild(barraReac(m.id, reac));
+      var meta = el('div', 'meta');
+      if (puedeReac){ var rbt = el('button', 'reacbtn', '☺'); rbt.type = 'button'; rbt.title = 'Reaccionar con un emoji (no se cobra como mensaje)'; rbt.onclick = (function(id){ return function(){ reacAbierta = reacAbierta === id ? '' : id; renderPend(); }; })(m.id); meta.appendChild(rbt); }
+      meta.appendChild(el('span', null, fmtTime(m.ts)));
       var tk = esCola ? null : tickOf(m); if (tk) meta.appendChild(tk);
       bub.appendChild(meta); row.appendChild(bub); box.appendChild(row);
     });
@@ -518,6 +556,22 @@
     clearTimeout(tFlot); tFlot = setTimeout(function(){ f.classList.remove('ver'); }, 1500);
   }, { passive: true });
 
+  function barraReac(id, actual){
+    var bar = el('div', 'reacbar');
+    REACCIONES.concat(actual ? [''] : []).forEach(function(e){
+      var b = el('button', e ? null : 'quitar', e || 'sacar'); b.type = 'button';
+      b.onclick = function(){
+        var antes = REAC_LOCAL[id], wa = cur; REAC_LOCAL[id] = e; reacAbierta = ''; renderPend(); showErr('');
+        run().withSuccessHandler(function(r){
+          if (!r || !r.ok){ if (antes === undefined) delete REAC_LOCAL[id]; else REAC_LOCAL[id] = antes; renderPend(); showErr((r && r.error) || 'No se pudo reaccionar.'); return; }
+          if (wa === cur) loadMessages();
+        }).withFailureHandler(function(){ if (antes === undefined) delete REAC_LOCAL[id]; else REAC_LOCAL[id] = antes; renderPend(); showErr('No se pudo reaccionar.'); }).hubReaccionar(wa, id, e);
+      };
+      bar.appendChild(b);
+    });
+    return bar;
+  }
+
   /** Vuelve a dibujar con los pendientes, sin pedir nada al servidor. */
   function renderPend(){ renderMessages({ msgs: msgs }); }
 
@@ -529,6 +583,7 @@
     $('msgs').innerHTML = '';
     $('err').style.display = 'none';
     $('resbox').style.display = 'none'; $('aChk').checked = true; $('aMsg').value = '';
+    $('progbox').style.display = 'none'; $('sugerido').style.display = 'none'; reacAbierta = '';
     var c = chatInfo(); if (c){ c.no_leidos = 0; }
     renderChats(chats); renderHead();
     loadMessages();
@@ -641,11 +696,130 @@
     }).hubQuick();
   }
 
+  /* ---------- dictado: micrófono (o subir un audio si el navegador no deja) ---------- */
+  var REC = { rec: null, chunks: [], bloqueado: false, reloj: null };
+  function dictInfo(t){ var d = $('dictInfo'); d.textContent = t || ''; d.style.display = t ? 'block' : 'none'; }
+  function mimeGrabacion(){
+    var ops = ['audio/mp4', 'audio/ogg;codecs=opus', 'audio/webm;codecs=opus', 'audio/webm'];
+    for (var i = 0; i < ops.length; i++){ try { if (window.MediaRecorder && MediaRecorder.isTypeSupported(ops[i])) return ops[i]; } catch (e) {} }
+    return '';
+  }
+  function transcribirBlob(blob){
+    dictInfo('Transcribiendo…');
+    var fr = new FileReader();
+    fr.onload = function(){
+      var b64 = String(fr.result).split(',')[1] || '';
+      run().withSuccessHandler(function(r){
+        if (!r || !r.ok){ dictInfo(''); showErr((r && r.error) || 'No se pudo transcribir.'); return; }
+        var t = $('txt'); t.value = (t.value ? t.value.replace(/\s+$/, '') + ' ' : '') + r.texto; autosize(); dictInfo(''); t.focus();
+      }).withFailureHandler(function(e){ dictInfo(''); showErr('No se pudo transcribir: ' + ((e && e.message) || 'error') + '.'); }).hubTranscribir(b64, blob.type || 'audio/webm');
+    };
+    fr.readAsDataURL(blob);
+  }
+  $('mic').onclick = function(){
+    var btn = $('mic');
+    if (REC.rec && REC.rec.state === 'recording'){ REC.rec.stop(); return; }
+    showErr('');
+    if (REC.bloqueado || !navigator.mediaDevices || !window.MediaRecorder){ $('archivoAudio').click(); return; }
+    navigator.mediaDevices.getUserMedia({ audio: true }).then(function(stream){
+      var tipo = mimeGrabacion();
+      REC.rec = tipo ? new MediaRecorder(stream, { mimeType: tipo }) : new MediaRecorder(stream);
+      REC.chunks = [];
+      REC.rec.ondataavailable = function(e){ if (e.data && e.data.size) REC.chunks.push(e.data); };
+      REC.rec.onstop = function(){
+        clearTimeout(REC.reloj);
+        stream.getTracks().forEach(function(t){ t.stop(); });
+        btn.className = 'btn icono'; btn.textContent = '🎤';
+        var blob = new Blob(REC.chunks, { type: (REC.rec.mimeType || tipo || 'audio/webm').split(';')[0] });
+        if (blob.size) transcribirBlob(blob); else dictInfo('');
+      };
+      btn.className = 'btn icono grabando'; btn.textContent = '■ Parar';
+      dictInfo('Grabando… tocá Parar al terminar (máximo 2 minutos).');
+      REC.rec.start();
+      REC.reloj = setTimeout(function(){ if (REC.rec && REC.rec.state === 'recording') REC.rec.stop(); }, 120000);
+    }).catch(function(){
+      REC.bloqueado = true;
+      dictInfo('');
+      showErr('El micrófono no está disponible acá. Tocá 🎤 otra vez para subir un audio.');
+    });
+  };
+  $('archivoAudio').addEventListener('change', function(){ var f = this.files && this.files[0]; this.value = ''; if (f) transcribirBlob(f); });
+
+  /* ---------- pulir con la IA ---------- */
+  var borradorOriginal = '';
+  $('pulir').onclick = function(){
+    var t = $('txt').value.trim(); if (!t || !cur){ showErr('Escribí o dictá el mensaje primero.'); return; }
+    var b = $('pulir'), wa = cur; b.disabled = true; b.textContent = '…'; showErr('');
+    run().withSuccessHandler(function(r){
+      b.disabled = false; b.textContent = '✨';
+      if (wa !== cur) return;
+      if (!r || !r.ok){ showErr((r && r.error) || 'No se pudo pulir.'); return; }
+      borradorOriginal = t; $('txt').value = r.texto; autosize(); $('txt').focus();
+      $('sugerido').style.display = 'block';
+    }).withFailureHandler(function(){ b.disabled = false; b.textContent = '✨'; showErr('No se pudo pulir.'); }).hubPulirMensaje(wa, t);
+  };
+  $('deshacer').onclick = function(){ $('txt').value = borradorOriginal; autosize(); $('sugerido').style.display = 'none'; $('txt').focus(); };
+  $('txt').addEventListener('input', function(){ if (!this.value) $('sugerido').style.display = 'none'; });
+
+  /* ---------- programar un mensaje ---------- */
+  function dosDig(n){ return (n < 10 ? '0' : '') + n; }
+  function valorFecha(d){ return d.getFullYear() + '-' + dosDig(d.getMonth() + 1) + '-' + dosDig(d.getDate()) + 'T' + dosDig(d.getHours()) + ':' + dosDig(d.getMinutes()); }
+  function cargarProgramados(){
+    var wa = cur, box = $('progList'); if (!wa) return;
+    run().withSuccessHandler(function(r){
+      if (wa !== cur) return;
+      box.innerHTML = '';
+      var items = (r && r.items) || [];
+      items.forEach(function(it){
+        var d = el('div', 'it');
+        var est = it.estado === 'pendiente' ? '⏰ ' : it.estado === 'enviado' ? '✓ ' : it.estado === 'error' ? '⚠ ' : '';
+        d.appendChild(el('div', 'q', est + new Date(it.ts).toLocaleString('es-AR', { timeZone: TZ, day: '2-digit', month: '2-digit', hour: '2-digit', minute: '2-digit', hour12: false }) + ' · ' + it.estado + (it.detalle ? ' (' + it.detalle + ')' : '')));
+        d.appendChild(el('div', null, it.texto));
+        if (it.estado === 'pendiente'){
+          var x = el('button', null, 'Cancelar'); x.type = 'button';
+          x.onclick = function(){ x.disabled = true; run().withSuccessHandler(function(rr){ if (!rr || !rr.ok) showErr((rr && rr.error) || 'No se pudo cancelar.'); cargarProgramados(); }).withFailureHandler(function(){ x.disabled = false; fail(); }).hubCancelarProgramado(it.id); };
+          d.appendChild(x);
+        }
+        box.appendChild(d);
+      });
+    }).withFailureHandler(fail).hubProgramados(wa);
+  }
+  $('prog').onclick = function(){
+    var bx = $('progbox');
+    if (bx.style.display === 'block'){ bx.style.display = 'none'; return; }
+    var d = new Date(Date.now() + 3600000); d.setMinutes(0, 0, 0);
+    if (!$('progCuando').value) $('progCuando').value = valorFecha(d);
+    bx.style.display = 'block'; $('progList').innerHTML = ''; cargarProgramados();
+  };
+  $('progX').onclick = function(){ $('progbox').style.display = 'none'; };
+  $('progOk').onclick = function(){
+    var t = $('txt').value.trim(), v = $('progCuando').value;
+    if (!t){ showErr('Escribí el mensaje en la caja de abajo y después programalo.'); return; }
+    if (!v){ showErr('Elegí el día y la hora.'); return; }
+    var ts = new Date(v).getTime(), b = $('progOk'), wa = cur; b.disabled = true; showErr('');
+    run().withSuccessHandler(function(r){
+      b.disabled = false;
+      if (!r || !r.ok){ showErr((r && r.error) || 'No se pudo programar.'); return; }
+      if (wa === cur){ $('txt').value = ''; autosize(); $('sugerido').style.display = 'none'; cargarProgramados(); }
+    }).withFailureHandler(function(){ b.disabled = false; showErr('No se pudo programar.'); }).hubProgramar(wa, t, ts);
+  };
+
+  /* ---------- aviso si el hub quedó en una versión vieja ---------- */
+  function chequearVersion(){
+    run().withSuccessHandler(function(r){
+      var b = $('avisoVersion');
+      if (!r || !r.vieja){ if (b) b.parentNode.removeChild(b); return; }
+      if (!b){ b = el('div'); b.id = 'avisoVersion'; document.body.insertBefore(b, document.body.firstChild); }
+      b.textContent = '⚠ El hub corre la versión ' + r.hub + ' del bot y el código guardado ya es la ' + r.guardada + '. Lo que hagas desde acá usa el código viejo hasta que publiques (publicar.bat).';
+    }).hubVersiones();
+  }
+
   /* ---------- arranque ---------- */
   // Link directo a un chat (el de los mails): .../exec?chat=5492915550000
   var abrirAlCargar = '';
   try { google.script.url.getLocation(function(loc){ var w = String(((loc && loc.parameter) || {}).chat || '').replace(/\D/g, ''); if (!w) return; if (chats.length) openChat(w); else abrirAlCargar = w; }); } catch (e) {}
-  refresh(); loadQuick(); tick();
+  refresh(); loadQuick(); tick(); chequearVersion();
+  setInterval(function(){ if (!document.hidden) chequearVersion(); }, 600000);
   setInterval(function(){ if (document.hidden && (++skip % 4)) return; tick(); }, 7000);
 })();
 </script>

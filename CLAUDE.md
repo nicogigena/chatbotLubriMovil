@@ -23,7 +23,8 @@ Leé esto antes de tocar código.
 
 - **Nunca al repo:** datos de clientes (nombres, teléfonos, patentes) ni filas de las hojas Chats, Mensajes o IA. En ejemplos y pruebas usá datos inventados.
 - **Secretos solo en Propiedades del script:** `WA_TOKEN`, `VERIFY_TOKEN`, `ANTHROPIC_KEY`, `GEMINI_KEY`, `CLAVE_*`. Nunca en el código ni en una hoja.
-- **Acceso al hub:** `isOwner_()` compara el usuario activo con el efectivo. Eso solo protege si el hub se abre desde una implementación "Solo yo" (ejecutar como yo, acceso solo yo). En el bot de AdriAngel esa comparación se reemplazó por una lista blanca (`HUB_USERS`) porque allá el hub corre como "usuario que accede". Si alguna vez cambia la implementación del hub, revisar esto.
+- **Acceso al hub:** `isOwner_()` usa la lista blanca `HUB_USERS` si está cargada. Si no, compara el usuario activo con el efectivo, y eso solo protege con una implementación "ejecutar como yo". Si el hub pasa a "usuario que accede", `HUB_USERS` es obligatoria (en AdriAngel, sin ella entraba cualquier cuenta de Google).
+- **Webhook:** `doPost` no puede verificar la firma de Meta. Con la propiedad `CLAVE_WEBHOOK`, el POST tiene que traer `?k=<clave>` en la URL (`webhookClaveOk_`); lo que llega sin ella se descarta y queda en Errores.
 
 ## 4. Archivos
 
@@ -45,6 +46,10 @@ Los archivos son los que baja `clasp pull` (por eso `.js` en vez de `.gs`). No a
 - **Textos fijos:** viven en la hoja `Textos`. En el código, `TXT` solo trae los nuevos de cada versión: `setup` los agrega a la hoja si faltan.
 - **La IA no decide sola:** el código no le cree el `listo` si faltan datos, frena montos que no estén en la hoja Conocimiento, y decide cuándo contesta Opus (la primera vez que aparece el auto).
 - **Gasto:** cada llamada queda en la hoja `IA`. Hay tope mensual (`IA_TOPE_USD`) y tope por cliente por día; al llegar, el bot sigue con el flujo fijo.
+- **Fotos y audios (Gemini):** `doPost` corre `prepararMedia_` ANTES de tomar el candado: transcribe audios (`transcribirAudio_`), lee fotos y PDF (`analizarFoto_`: tipo de foto y datos del auto, nunca datos personales) y copia el archivo a Drive (`guardarAdjunto_`). Todo queda en caché y `onInbound_` solo lo lee. La foto leída le llega a la IA como texto ("📷 [foto leída automáticamente: ...]"); las de tipo `otra` o `documento` pasan a Nico como antes.
+- **Ahorro de mensajes:** `botText_` parte en "||" y junta lo corto (`juntarPartes_`, `PARTIR_MAX`); el precio se pega al mensaje con botones (`PARTIR_BOTONES`). Un "gracias" u "ok" después de un mensaje del bot sin pregunta se contesta con una reacción 👍, que no se cobra (`soloCortesia_`, `REACCION_CORTESIA`).
+- **Hub:** dictado (`hubTranscribir`), Pulir con IA (`hubPulirMensaje`, Sonnet), reacciones (`hubReaccionar`), mensajes programados (hoja `Programados`, los manda `colaWebhook` con `enviarProgramados_`) y un cartel si la implementación quedó atrás del código guardado (`hubVersiones`).
+- **Drive:** la copia de adjuntos usa `DriveApp`. Al sumar un servicio de Google nuevo, hay que autorizarlo una vez desde el editor antes de publicar: si no, el webhook falla entero.
 - **Versión:** `BOT_VERSION` en `Código.js`. Subila en cada cambio.
 
 ## 6. Publicar

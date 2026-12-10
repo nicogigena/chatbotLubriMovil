@@ -19,8 +19,18 @@
  *   CLAVE_REINICIAR  palabra que, mandada sola por WhatsApp, reinicia ese chat de cero (como el botón Reiniciar de prueba). Vacía = apagada
  *   CLAVE_OTRODIA    palabra que vuelve el chat al bot manteniendo ficha y zona (como Reiniciar sin borrar). Vacía = apagada
  *   COTIZAR       precio automático del service desde la hoja cars (columnas carID y presupuesto): on (por defecto), sombra (solo te lo muestra a vos) u off
+ *   CLAVE_WEBHOOK clave que tiene que traer la URL del webhook en Meta (...exec?k=CLAVE). Sin ella, cualquiera con la URL le podía mandar mensajes falsos al bot. Vacía = no se pide
+ *   AUDIO_MAX_KB  tope para transcribir un audio (por defecto 1500 KB, unos 15 minutos). Más largo te llega sin transcribir
+ *   FOTOS         lectura de fotos con Gemini (cédula, tablero, etiqueta de service): on (por defecto) u off. Necesita GEMINI_KEY
+ *   GEMINI_VISION_MODELO  modelo que lee las fotos (por defecto gemini-3.8-flash)
+ *   REACCION_CORTESIA     emoji con que el bot reacciona a un "gracias" u "ok" en vez de contestar (por defecto 👍, no = apagado)
+ *   PARTIR_MAX    los mensajes seguidos del bot se juntan en uno si entran en esta cantidad de letras (por defecto 400; 1 = no se juntan)
+ *   PARTIR_BOTONES  idem para pegar un mensaje al que lleva botones (por defecto 1000; 1 = no se pega)
+ *   PULIR_MODELO  modelo del botón Pulir del hub: sonnet (por defecto), haiku u opus
+ *   ADJ_GUARDAR   copia en Drive de fotos, audios y archivos de los clientes: si (por defecto) o no. La carpeta queda en ADJ_FOLDER_ID (se crea sola)
+ *   HUB_USERS     mails que pueden abrir el hub, separados por coma. Vacía = solo la cuenta dueña (implementación "Solo yo"). Si el hub pasa a "usuario que accede", cargala sí o sí
  *
- * Disparadores: corré instalarDisparadores() una vez a mano (recordatorio a quien dejó la ficha a medias y cola de mensajes, cada minuto).
+ * Disparadores: corré instalarDisparadores() una vez a mano (recordatorio a quien dejó la ficha a medias; cola de mensajes y mensajes programados, cada minuto).
  *
  * Estados de cada chat:
  *   bot     atiende el bot (menú de botones)
@@ -28,7 +38,7 @@
  *   humano  atendés vos desde el hub, el bot no contesta
  */
 
-const BOT_VERSION = '3.16.9'; // se ve abriendo la URL pública del bot en una ventana de incógnito
+const BOT_VERSION = '3.17.0'; // se ve abriendo la URL pública del bot en una ventana de incógnito
 const API_VERSION = 'v27.0'; // usá la misma versión que ya te funciona
 const TZ = 'America/Argentina/Buenos_Aires';
 const VENTANA_MS = 24 * 3600 * 1000;      // ventana de atención de WhatsApp
@@ -38,7 +48,7 @@ const NOTIF_MIN_MS = 10 * 60 * 1000;      // mínimo entre avisos por mail de un
 const MAX_FILAS_LECTURA = 4000;           // cuántas filas recientes se leen de la hoja Mensajes
 const TARDE_MS = 3000;                    // un mensaje mandado antes o hasta 3 s después de un mensaje del bot se escribió sin leerlo
 
-const H_MSG = ['ts', 'wa_id', 'dir', 'autor', 'tipo', 'texto', 'msg_id', 'estado', 'media_id', 'fecha'];
+const H_MSG = ['ts', 'wa_id', 'dir', 'autor', 'tipo', 'texto', 'msg_id', 'estado', 'media_id', 'fecha', 'adjunto']; // estado de un mensaje del cliente: reac:👍 si se le reaccionó. adjunto: id del archivo en Drive
 const H_CHAT = ['wa_id', 'nombre', 'estado', 'ultimo_ts', 'ultimo_texto', 'no_leidos', 'ultimo_in_ts', 'ultima_notif_ts', 'ultimo_in_id', 'origen', 'zona', 'ficha', 'ia_turnos', 'sesion_ts', 'plantilla', 'auto_ia', 'datos', 'recordatorio_ts', 'cola', 'aviso', 'aviso_ts', 'historial', 'cotiz'];
 // cola: mensajes tuyos guardados hasta que el cliente responda al aviso. aviso: enviado | perdido. historial: consultas anteriores que ya te llegaron
 const LOCK_ESPERA_MS = 25000;             // cuánto espera un mensaje el candado antes de pasar a la hoja Cola (no se pierde: lo procesa el disparador)
@@ -53,6 +63,7 @@ const TXT = {
   recordatorio: 'Hola! Quedó a mitad de camino la consulta por tu auto. Cuando puedas, pasame lo que falta y te armo el presupuesto 🙂',
   aviso_plantilla: 'Hola, te escribe Nico de LubriMóvil Bahía por la consulta que me hiciste por WhatsApp. Tengo una respuesta para vos, ¿seguimos por acá? [Sí, dale | Ya no, gracias]', // lo que dice la plantilla aprobada, para verlo en el hub
   aviso_no: 'Dale, gracias por avisar. Si más adelante lo necesitás, escribí por acá.',
+  audio_vacio: 'No se escuchó nada en el audio 🙂 ¿Me lo mandás de nuevo o me lo escribís?',
   // {auto}, {monto} e {incluye} los completa el bot con la hoja cars. || separa mensajes (el último lleva los botones)
   cotizacion: 'Bien, te comento por si acaso. El servicio es a domicilio, así no tenés que preocuparte por traslados ni esperas, podés ver todo el proceso y conocer los insumos.||Se trabaja solo con insumos homologados y de primera línea, y se entrega un informe al finalizar.\n\n💵 Service 10k - {auto}: {monto}\nIncluye: {incluye}\n\n💳 Se aceptan todos los medios de pago. Efectivo 10% menos.'
 };
@@ -307,6 +318,7 @@ function procesarEstados_(body) {
 }
 
 function doPost(e) {
+  if (!webhookClaveOk_(e)) return ok_();
   let body;
   try {
     body = JSON.parse(e.postData.contents);
@@ -315,8 +327,10 @@ function doPost(e) {
   }
   try { procesarEstados_(body); } catch (err) { console.error(err); }
   const cache = CacheService.getScriptCache();
-  const nuevos = mensajesDe_(body).filter(function (m) { return m && m.id && !cache.get('m' + m.id); });
+  const nuevos = mensajesDe_(body).filter(function (m) { return m && m.id && !cache.get('m' + m.id) && !cache.get('q' + m.id); });
   if (!nuevos.length && !cache.get('cola')) return ok_(); // solo avisos de entrega, o un reintento de Meta de algo ya procesado
+  nuevos.forEach(function (m) { try { cache.put('q' + m.id, '1', 420); } catch (x) {} }); // "en proceso" lo que dura una ejecución: si Meta reintenta mientras se lee una foto, no entra dos veces
+  nuevos.forEach(prepararMedia_); // fotos, audios y copia en Drive ANTES del candado: Gemini tarda y no puede frenar a los demás clientes
   const lock = LockService.getScriptLock();
   if (!lock.tryLock(LOCK_ESPERA_MS)) { // candado ocupado: el mensaje va a la hoja Cola y lo procesa el disparador de cada minuto
     if (nuevos.length) {
@@ -397,6 +411,8 @@ function drenarCola_() {
  */
 function colaWebhook() {
   const cache = CacheService.getScriptCache();
+  try { marcarVersion_(); } catch (x) {}
+  try { enviarProgramados_(); } catch (x) { console.error('Programados: ' + x); logError_('', 'programado', 'error', short_(String(x), 300)); }
   try {
     const li = Number(cache.get('lockini')) || 0;
     if (li && Date.now() - li > 120000 && !cache.get('cuelgue_avisado')) {
@@ -565,18 +581,31 @@ function onInbound_(ctx, m, p) {
 
   const tsIn = (Number(m.timestamp) * 1000) || now;
   // El mensaje se guarda primero: así un audio nunca se pierde del hub aunque la transcripción falle o el script se corte
+  let adj = '';
+  try { if (p.media_id) adj = CacheService.getScriptCache().get('adj_' + p.media_id) || ''; } catch (x) {}
   logMsg_({
     ts: tsIn, wa_id: c.wa_id, dir: 'in', autor: 'cliente',
-    tipo: p.tipo, texto: p.texto, msg_id: m.id, media_id: p.media_id
+    tipo: p.tipo, texto: p.texto, msg_id: m.id, media_id: p.media_id, adjunto: adj
   });
   if (p.tipo === 'audio') { // con GEMINI_KEY el audio se transcribe: vos lo leés en el hub y el bot lo trata como un texto
-    if (prop_('GEMINI_KEY') && c.estado !== 'humano') botText_(ctx, txt_('escuchando')); // para que el cliente note que el bot lo está procesando
+    let ya = false; try { ya = !!CacheService.getScriptCache().get('aud_' + p.media_id); } catch (x) {}
+    if (prop_('GEMINI_KEY') && c.estado !== 'humano' && !ya) botText_(ctx, txt_('escuchando')); // casi siempre ya se transcribió antes del candado y la respuesta sale enseguida
     const tr = transcribirAudio_(c.wa_id, p.media_id);
     if (tr.ok) { p.texto = '🎤 ' + tr.texto; p.transcripto = true; actualizarTextoMsg_(m.id, p.texto); }
+    else if (tr.vacio) p.vacio = true;
+  }
+  if (p.media_id && (p.tipo === 'image' || p.tipo === 'document')) { // la foto ya se leyó antes del candado: acá sale de la caché
+    const f = analizarFoto_(c.wa_id, p.media_id);
+    if (f.tipo) {
+      p.texto = (p.texto ? p.texto + '\n' : '') + fotoTexto_(f);
+      p.leida = FOTO_A_IA.indexOf(f.tipo) >= 0;
+      actualizarTextoMsg_(m.id, p.texto);
+    }
   }
   c.ultimo_ts = now;
   c.ultimo_texto = (p.tipo === 'text' || p.tipo === 'interactive' || p.transcripto ? '' : '[' + p.tipo + '] ') + short_(p.texto);
   if (p.transcripto) p.tipo = 'text'; // de acá en adelante el audio sigue el camino de un texto (IA, espera, ficha)
+  if (p.leida && (c.estado === 'bot' || c.estado === 'ficha') && iaActiva_()) p.tipo = 'text'; // foto del auto leída: la IA la toma como un mensaje (con "leída automáticamente")
   c.ultimo_in_ts = now;
   c.ultimo_in_id = m.id;
   c.no_leidos = (Number(c.no_leidos) || 0) + 1;
@@ -610,8 +639,17 @@ function onInbound_(ctx, m, p) {
     botText_(ctx, 'Ok, queda esperando a Nico.');
     return;
   }
+  // "Gracias", "ok", "dale": si lo último fue un mensaje del bot sin pregunta, no se contesta con texto (cada mensaje se cobra): se reacciona con 👍
+  if (p.tipo === 'text' && soloCortesia_(p.texto)) {
+    const uo = ultimoOut_(c.wa_id);
+    if (uo && uo.a === 'bot' && String(uo.t).indexOf('?') < 0 && reaccionCortesia_(c.wa_id, m.id)) return;
+  }
   if (c.estado === 'humano') {
     if (now - (Number(c.ultima_notif_ts) || 0) > NOTIF_MIN_MS) notify_(ctx, 'Mensaje nuevo', p);
+    return;
+  }
+  if (p.vacio) { // audio sin palabras (se tocó el micrófono sin querer): se le pide de nuevo, no se deriva
+    botText_(ctx, txt_('audio_vacio'));
     return;
   }
   if (['audio', 'image', 'video', 'document'].indexOf(p.tipo) >= 0) { // la IA no puede escuchar ni ver: te lo pasa a vos con lo que haya juntado
@@ -1152,18 +1190,33 @@ function cotizacion_(c, r) {
   return { id: id, monto: a.p, auto: auto, texto: txt_('cotizacion').replace(/\{auto\}/g, auto).replace(/\{monto\}/g, formatoPesos_(a.p)).replace(/\{incluye\}/g, incluye) };
 }
 
-/** Manda el precio (o en modo sombra solo lo anota en la ficha para vos) y lo deja registrado en la charla. */
-function enviarCotizacion_(ctx, cot) {
+/** Deja registrado el precio en la charla (en modo sombra solo lo anota en la ficha para vos) y devuelve los mensajes a mandar ([] en sombra). */
+function partesCotizacion_(ctx, cot) {
   const c = ctx.c;
   const sombra = cotizarModo_() === 'sombra';
   c.cotiz = JSON.stringify({ id: cot.id, monto: cot.monto, texto: sombra ? '' : formatoPesos_(cot.monto), ts: Date.now(), sombra: sombra });
   c.ficha = short_((c.ficha ? c.ficha + ' | ' : '') + (sombra ? 'Precio de tabla (no se le mandó): ' : 'Le mandé el precio de tabla: ') + formatoPesos_(cot.monto) + ' (auto #' + cot.id + ')', 600);
-  if (sombra) return;
-  const partes = cot.texto.split('||').map(function (x) { return x.trim(); }).filter(Boolean);
-  partes.forEach(function (t, i) {
-    if (i < partes.length - 1 || c.estado === 'humano') botText_(ctx, t);
-    else botSalida_(ctx, t); // el último, con los botones de siempre: "Solo buscaba info" y "Hablar con Nico"
-  });
+  if (sombra) return [];
+  return cot.texto.split('||').map(function (x) { return x.trim(); }).filter(Boolean);
+}
+
+/** Manda el precio. El último mensaje lleva los botones de siempre ("Solo buscaba info" y "Hablar con Nico"); los anteriores se le pegan si entran. */
+function enviarCotizacion_(ctx, cot) {
+  const partes = partesCotizacion_(ctx, cot);
+  if (!partes.length) return;
+  if (ctx.c.estado === 'humano') { botText_(ctx, partes.join('||')); return; }
+  enviarConBotones_(ctx, partes);
+}
+
+/** Varios mensajes donde el último lleva botones: si el anterior entra (PARTIR_BOTONES letras), va pegado arriba del de los botones. */
+function enviarConBotones_(ctx, partes) {
+  const ult = partes[partes.length - 1];
+  const antes = juntarPartes_(partes.slice(0, -1));
+  const maxB = Number(prop_('PARTIR_BOTONES')) || 1000;
+  let cuerpo = ult;
+  if (antes.length && (antes[antes.length - 1] + '\n\n' + ult).length <= Math.min(maxB, 1024)) cuerpo = antes.pop() + '\n\n' + ult;
+  antes.forEach(function (x) { botText_(ctx, x); });
+  botSalida_(ctx, cuerpo);
 }
 
 /** ¿Ya salió el precio en esta charla? (el mensaje del precio ya trae lo del domicilio: no se repite al cerrar) */
@@ -1261,10 +1314,11 @@ function fichaStep_(ctx, p) {
   c.estado = 'humano';
   historialPush_(c, r.datos);
   const cotF = cotizacion_(c, r);
-  botText_(ctx, (r.listo || r.derivar) && r.respuesta ? r.respuesta : txt_('gracias'));
-  if (cotF) enviarCotizacion_(ctx, cotF);
+  const salen = [(r.listo || r.derivar) && r.respuesta ? r.respuesta : txt_('gracias')];
+  if (cotF) partesCotizacion_(ctx, cotF).forEach(function (x) { salen.push(x); });
   const sem = String(r.datos.semaforo || '').toLowerCase();
-  if (r.datos.insumos && sem !== 'rojo' && !cotizoEnCharla_(c)) botText_(ctx, txt_('domicilio')); // al cerrar un trabajo con insumos: el plus del domicilio (si ya salió el precio, ya lo dijo) // al cerrar un trabajo con insumos: el plus del servicio a domicilio
+  if (r.datos.insumos && sem !== 'rojo' && !cotizoEnCharla_(c)) salen.push(txt_('domicilio')); // al cerrar un trabajo con insumos: el plus del domicilio (si ya salió el precio, ya lo dijo)
+  botText_(ctx, salen.join('||')); // los cortos salen juntos en un solo mensaje
   notify_(ctx, r.derivar ? 'La IA te deriva este chat' : 'Ficha recibida' + (sem === 'rojo' ? ' (ROJO)' : sem === 'amarillo' ? ' (amarillo)' : ''), p);
   pruebaAviso_(ctx);
 }
@@ -1312,7 +1366,11 @@ function buscarZona_(texto) {
   return { ok: false, nombre: '', aviso: '' };
 }
 
+/** Texto del bot. Si trae "||" son varios mensajes; los cortos se juntan en uno (ver juntarPartes_): cada mensaje se cobra. */
 function botText_(ctx, texto) {
+  const partes = juntarPartes_(String(texto || '').split('||').map(function (x) { return x.trim(); }).filter(Boolean));
+  if (partes.length > 1) { partes.forEach(function (x) { botText_(ctx, x); }); return; }
+  if (partes.length === 1) texto = partes[0];
   const r = api_({ messaging_product: 'whatsapp', to: ctx.c.wa_id, type: 'text', text: { body: texto, preview_url: false } });
   out_(ctx, 'text', texto, r, 'bot');
 }
@@ -1461,6 +1519,7 @@ function botonViejo_(m, p) {
 
 function out_(ctx, tipo, texto, resp, autor) {
   const ts = Date.now();
+  try { if (resp.ok) CacheService.getScriptCache().put('ultout_' + ctx.c.wa_id, JSON.stringify({ a: autor, t: String(texto || '').slice(-300) }), 21600); } catch (x) {}
   logMsg_({ ts: ts, wa_id: ctx.c.wa_id, dir: 'out', autor: autor, tipo: tipo, texto: texto, msg_id: resp.id, estado: resp.ok ? 'sent' : 'failed' });
   if (!resp.ok) {
     logError_(ctx.c.wa_id, 'envío (' + tipo + ')', resp.code, resp.error);
@@ -1666,7 +1725,7 @@ function logMsg_(o) {
   sh.appendRow([
     o.ts, String(o.wa_id), o.dir, o.autor || '', o.tipo || 'text', celdaTexto_(o.texto || ''),
     o.msg_id || '', o.estado || '', o.media_id || '',
-    Utilities.formatDate(new Date(o.ts), TZ, 'yyyy-MM-dd HH:mm:ss')
+    Utilities.formatDate(new Date(o.ts), TZ, 'yyyy-MM-dd HH:mm:ss'), o.adjunto || ''
   ]);
 }
 
@@ -1685,10 +1744,18 @@ function actualizarEstado_(s) {
 
 /* ===================== API del hub (solo el dueño) ===================== */
 
+/**
+ * Quién puede abrir el hub. Con HUB_USERS cargada, solo esos mails (incluí el tuyo). Sin ella, solo la cuenta dueña: compara el usuario activo con el
+ * efectivo, y eso solo protege con la implementación "Solo yo" / "ejecutar como yo". Con "usuario que accede" los dos son siempre el mismo y entraría
+ * cualquier cuenta de Google con la URL (pasó en el bot de AdriAngel): en ese caso HUB_USERS es obligatoria.
+ */
 function isOwner_() {
   try {
-    const a = Session.getActiveUser().getEmail();
-    return !!a && a === Session.getEffectiveUser().getEmail();
+    const a = String(Session.getActiveUser().getEmail() || '').trim().toLowerCase();
+    if (!a) return false;
+    const lista = String(prop_('HUB_USERS')).toLowerCase().split(/[,;\s]+/).filter(Boolean);
+    if (lista.length) return lista.indexOf(a) >= 0;
+    return a === String(Session.getEffectiveUser().getEmail() || '').trim().toLowerCase();
   } catch (e) {
     return false;
   }
@@ -1781,12 +1848,10 @@ function hubSend(wa, texto) {
       return { ok: false, error: 'Pasaron más de 24 h desde el último mensaje del cliente. WhatsApp solo deja escribir con la plantilla: mandale el aviso desde el hub.' };
     }
     const ctx = { c: c, row: f.row, sh: f.sh };
-    const r = api_({ messaging_product: 'whatsapp', to: c.wa_id, type: 'text', text: { body: texto, preview_url: true } });
-    out_(ctx, 'text', texto, r, 'nico');
-    if (r.ok && c.estado !== 'humano') c.estado = 'humano';
+    const r = enviarComoNico_(ctx, texto);
     saveChat_(ctx);
     bump_();
-    return { ok: r.ok, error: r.ok ? '' : ('WhatsApp rechazó el mensaje: ' + r.error) };
+    return { ok: r.ok, error: r.error };
   } finally {
     lock.releaseLock();
   }
@@ -1870,32 +1935,45 @@ function hubSendAviso(wa, texto) {
     const c = readChat_(f.sh, f.row);
     if (Date.now() - (Number(c.ultimo_in_ts) || 0) <= VENTANA_MS) return { ok: false, error: 'La ventana de 24 h está abierta: escribile normal.' };
     const ctx = { c: c, row: f.row, sh: f.sh };
-    const yaMandado = c.aviso === 'enviado';
-    const cola = colaDe_(c);
-    if (!yaMandado) {
-      const r = api_({ messaging_product: 'whatsapp', to: c.wa_id, type: 'template',
-        template: { name: prop_('PLANTILLA_CONTINUAR') || 'aviso_continuar', language: { code: prop_('PLANTILLA_IDIOMA') || 'es_AR' } } });
-      out_(ctx, 'template', txt_('aviso_plantilla'), r, 'nico');
-      if (!r.ok) {
-        saveChat_(ctx); bump_();
-        return { ok: false, error: 'WhatsApp rechazó el aviso: ' + r.error + (/132001|does not exist|translation|template/i.test(String(r.error)) ? ' ¿La plantilla ya está aprobada y el idioma coincide con PLANTILLA_IDIOMA (es_AR o es)?' : '') };
-      }
-      c.aviso = 'enviado'; c.aviso_ts = Date.now();
-      cola.txts = [];
-    } else if (!texto) return { ok: false, error: 'El aviso ya salió y todavía no respondió. Escribí el mensaje que querés que le llegue cuando conteste.' };
-    if (texto) {
-      cola.txts.push(texto); cola.ts = Date.now();
-      c.cola = JSON.stringify(cola);
-      logMsg_({ ts: Date.now(), wa_id: c.wa_id, dir: 'out', autor: 'nico', tipo: 'cola', texto: texto, estado: 'cola' }); // en el hub se ve como "guardado"; la IA no lo lee
-      c.ultimo_ts = Date.now(); c.ultimo_texto = 'En cola: ' + short_(texto);
-    }
-    c.estado = 'humano';
+    const r = avisoConCola_(ctx, texto);
     saveChat_(ctx);
     bump_();
-    return { ok: true };
+    return r;
   } finally {
     lock.releaseLock();
   }
+}
+
+/** Un mensaje tuyo con la ventana abierta (sin candado: lo toma quien llama). El chat queda con vos. */
+function enviarComoNico_(ctx, texto) {
+  const c = ctx.c;
+  const r = api_({ messaging_product: 'whatsapp', to: c.wa_id, type: 'text', text: { body: texto, preview_url: true } });
+  out_(ctx, 'text', texto, r, 'nico');
+  if (r.ok && c.estado !== 'humano') c.estado = 'humano';
+  return { ok: r.ok, id: r.id || '', error: r.ok ? '' : ('WhatsApp rechazó el mensaje: ' + r.error) };
+}
+
+/** Ventana cerrada: la plantilla (una sola vez hasta que responda) y tu mensaje en cola para cuando conteste. Sin candado: lo toma quien llama. */
+function avisoConCola_(ctx, texto) {
+  const c = ctx.c;
+  const yaMandado = c.aviso === 'enviado';
+  const cola = colaDe_(c);
+  if (!yaMandado) {
+    const r = api_({ messaging_product: 'whatsapp', to: c.wa_id, type: 'template',
+      template: { name: prop_('PLANTILLA_CONTINUAR') || 'aviso_continuar', language: { code: prop_('PLANTILLA_IDIOMA') || 'es_AR' } } });
+    out_(ctx, 'template', txt_('aviso_plantilla'), r, 'nico');
+    if (!r.ok) return { ok: false, error: 'WhatsApp rechazó el aviso: ' + r.error + (/132001|does not exist|translation|template/i.test(String(r.error)) ? ' ¿La plantilla ya está aprobada y el idioma coincide con PLANTILLA_IDIOMA (es_AR o es)?' : '') };
+    c.aviso = 'enviado'; c.aviso_ts = Date.now();
+    cola.txts = [];
+  } else if (!texto) return { ok: false, error: 'El aviso ya salió y todavía no respondió. Escribí el mensaje que querés que le llegue cuando conteste.' };
+  if (texto) {
+    cola.txts.push(texto); cola.ts = Date.now();
+    c.cola = JSON.stringify(cola);
+    logMsg_({ ts: Date.now(), wa_id: c.wa_id, dir: 'out', autor: 'nico', tipo: 'cola', texto: texto, estado: 'cola' }); // en el hub se ve como "guardado"; la IA no lo lee
+    c.ultimo_ts = Date.now(); c.ultimo_texto = 'En cola: ' + short_(texto);
+  }
+  c.estado = 'humano';
+  return { ok: true };
 }
 
 /** Hub: borra lo que dejaste en cola (el aviso ya salió y no se puede retirar). */
@@ -2028,14 +2106,25 @@ function hubQuick() {
 
 function hubMedia(mediaId) {
   assertOwner_();
-  const d = bajarMedia_(mediaId);
+  let d = bajarMedia_(mediaId);
+  if (!d.ok) { // Meta borra los archivos a los 30 días: queda la copia de Drive
+    const fid = adjuntoDe_(mediaId);
+    if (fid) { try { const b = DriveApp.getFileById(fid).getBlob(); d = { ok: true, mime: b.getContentType(), bytes: b.getBytes() }; } catch (e) {} }
+  }
   if (!d.ok) return d;
   if (d.bytes.length > 5 * 1024 * 1024) return { ok: false, error: 'El archivo es muy pesado para verlo acá.' };
   return { ok: true, mime: d.mime, data: Utilities.base64Encode(d.bytes) };
 }
 
-/** Baja un archivo que mandó un cliente por WhatsApp. */
+/** Baja un archivo que mandó un cliente por WhatsApp. Dentro de una misma ejecución se baja una sola vez (para Gemini y para Drive). */
+var MEDIA_MEMO_ = {};
 function bajarMedia_(mediaId) {
+  if (MEDIA_MEMO_[mediaId]) return MEDIA_MEMO_[mediaId];
+  const d = bajarMediaMeta_(mediaId);
+  if (d.ok && d.bytes.length <= 10 * 1024 * 1024) MEDIA_MEMO_[mediaId] = d;
+  return d;
+}
+function bajarMediaMeta_(mediaId) {
   const h = { Authorization: 'Bearer ' + prop_('WA_TOKEN') };
   const meta = UrlFetchApp.fetch('https://graph.facebook.com/' + API_VERSION + '/' + encodeURIComponent(mediaId), { headers: h, muteHttpExceptions: true });
   if (meta.getResponseCode() >= 300) return { ok: false, error: 'No pude obtener el archivo (puede haber vencido).' };
@@ -2045,80 +2134,252 @@ function bajarMedia_(mediaId) {
   return { ok: true, mime: j.mime_type || 'application/octet-stream', bytes: f.getBlob().getBytes() };
 }
 
-/* ===================== Audios: transcripción con Gemini ===================== */
+/* ===================== Webhook: clave en la URL ===================== */
+
+/**
+ * Meta no deja verificar su firma desde Apps Script (no se leen los headers), y el repo es público: sin esto, cualquiera con la URL del webhook
+ * le podía mandar mensajes falsos al bot (con respuestas y llamadas a la IA que se pagan). Con CLAVE_WEBHOOK cargada, el POST tiene que traer
+ * ?k=<clave> en la URL que está en Meta. Solo se lee de Propiedades. Lo descartado queda en Errores, una vez cada 10 minutos.
+ */
+function webhookClaveOk_(e) {
+  let k = '';
+  try { k = String(PropertiesService.getScriptProperties().getProperty('CLAVE_WEBHOOK') || '').trim(); } catch (x) { return true; }
+  if (!k) return true;
+  const dada = String(((e && e.parameter) || {}).k || '');
+  if (dada === k) return true;
+  try {
+    const ca = CacheService.getScriptCache();
+    if (!ca.get('webhook_sin_clave')) {
+      ca.put('webhook_sin_clave', '1', 600);
+      logError_('', 'webhook', 'sin clave', (dada ? 'Llegó un POST con una clave equivocada' : 'Llegó un POST sin la clave en la URL') + ' y se descartó. Si son mensajes de clientes, la URL del webhook en Meta tiene que terminar en ?k= y la clave de CLAVE_WEBHOOK.');
+    }
+  } catch (x) {}
+  return false;
+}
+
+/* ===================== Antes del candado: audios, fotos y copia en Drive ===================== */
+
+/** Lo lento de cada mensaje (Gemini, Drive) corre antes de tomar el candado. Todo queda en caché y después onInbound_ solo lo lee. */
+function prepararMedia_(m) {
+  if (!m || !m.type) return;
+  const obj = m[m.type] || {};
+  const id = obj.id;
+  if (!id || m.type === 'sticker') return;
+  try { if (m.type === 'audio' && prop_('GEMINI_KEY')) transcribirAudio_(m.from, id); } catch (x) { console.error('Audio: ' + x); }
+  try { if ((m.type === 'image' || m.type === 'document') && fotosActivas_()) analizarFoto_(m.from, id); } catch (x) { console.error('Foto: ' + x); }
+  try { guardarAdjunto_(m.from, id, m.type, obj.filename); } catch (x) { console.error('Adjunto: ' + x); }
+}
+
+/* ===================== Gemini: audios y fotos ===================== */
 
 const AUDIO_MODELO = 'gemini-3.5-transcribe';
-const AUDIO_MAX_BYTES = 500 * 1024;          // unos 4 minutos de audio de WhatsApp; más largo se te deriva sin transcribir
-const AUDIO_USD_IN = 2, AUDIO_USD_OUT = 12;  // US$ por millón de tokens (audio que entra, texto que sale)
+/** Tope para transcribir un audio (propiedad AUDIO_MAX_KB, 1500 KB si no está: un audio de WhatsApp pesa 1 o 2 KB por segundo, unos 15 minutos). */
+function audioMaxBytes_() { const n = Number(prop_('AUDIO_MAX_KB') || 1500); return (isNaN(n) || n < 100 ? 1500 : Math.min(n, 8000)) * 1024; }
+const AUDIO_USD_IN = 2, AUDIO_USD_OUT = 12;  // US$ por millón de tokens (lo que entra, texto que sale). Para las fotos se usa el mismo precio: estima de más, a propósito
+const VISION_MODELO_DEFAULT = 'gemini-3.8-flash'; // propiedad GEMINI_VISION_MODELO para cambiarlo
 
 /** Palabras que conviene que reconozca bien: tu negocio, zonas y los modelos de tu hoja cars. */
 function audioVocabulario_() {
   const base = ['LubriMóvil', 'Bahía Blanca', 'Grünbein', 'Ingeniero White', 'Bordeu', 'service', 'pastillas', 'discos', 'distribución', 'nafta', 'diésel', 'GNC'];
   const modelos = [];
-  autosIndice_().split('\n').forEach(function (l) {
-    const m = l.split('|')[0].replace(/\(.*?\)/g, '').trim();
-    if (m && modelos.indexOf(m) < 0) modelos.push(m);
-  });
+  try {
+    autosIndice_().split('\n').forEach(function (l) {
+      const m = l.split('|')[0].replace(/\(.*?\)/g, '').trim();
+      if (m && modelos.indexOf(m) < 0) modelos.push(m);
+    });
+  } catch (e) {}
   return base.concat(modelos).slice(0, 100);
 }
 
-/** Transcribe un audio de WhatsApp. Devuelve {ok, texto} o {ok:false, motivo}. Sin GEMINI_KEY no hace nada. */
-function transcribirAudio_(wa, mediaId) {
-  const key = prop_('GEMINI_KEY');
-  if (!key || !mediaId) return { ok: false, motivo: 'sin clave' };
+/** Cada llamada a Gemini queda en la hoja IA y suma al gasto del mes. */
+function registrarGemini_(wa, modelo, body, ok, rol, texto, res) {
+  const u = (body && body.usageMetadata) || {};
+  const tin = Number(u.promptTokenCount) || 0, tout = (Number(u.candidatesTokenCount) || 0) + (Number(u.thoughtsTokenCount) || 0);
+  const usd = (tin * AUDIO_USD_IN + tout * AUDIO_USD_OUT) / 1e6;
   try {
+    PropertiesService.getScriptProperties().setProperty(gastoKey_(), String(gastoMes_() + usd));
+    sheet_('IA').appendRow([Date.now(), String(wa), tin, tout, usd, ok ? 'ok' : 'error',
+      ok ? '' : short_('HTTP ' + (res ? res.getResponseCode() + ' ' + res.getContentText() : '?'), 300), modelo, modelo, '', '', rol, fechaIA_(), short_(texto, 120)]);
+  } catch (e) {}
+}
+
+/**
+ * Transcribe un audio de WhatsApp. Se llama antes del candado (doPost) y de nuevo al procesar el mensaje: la segunda vez sale de la caché.
+ * Devuelve {ok, texto}, {ok:false, vacio} (audio sin palabras), {ok:false, largo} o {ok:false}. Sin GEMINI_KEY no hace nada.
+ */
+function transcribirAudio_(wa, mediaId) {
+  if (!prop_('GEMINI_KEY') || !mediaId) return { ok: false };
+  const cache = CacheService.getScriptCache();
+  try { const hit = cache.get('aud_' + mediaId); if (hit) return JSON.parse(hit); } catch (e) {}
+  let r = { ok: false };
+  try {
+    paso_('audio: descargar');
     const d = bajarMedia_(mediaId);
-    if (!d.ok) return { ok: false, motivo: d.error };
-    if (d.bytes.length > AUDIO_MAX_BYTES) return { ok: false, motivo: 'audio largo' };
-    const mime = String(d.mime).split(';')[0].trim() || 'audio/ogg';
+    if (!d.ok) return { ok: false };
+    if (d.bytes.length > audioMaxBytes_()) {
+      r = { ok: false, largo: true };
+      logError_(wa, 'audio', 'largo', Math.round(d.bytes.length / 1024) + ' KB: más que el tope (AUDIO_MAX_KB). Te llega sin transcribir: escuchalo desde el hub.');
+    } else {
+      paso_('audio: Gemini');
+      r = transcribirBytes_(wa, d.bytes, d.mime, 'audio');
+    }
+  } catch (err) { console.error('Transcripción: ' + err); return { ok: false }; }
+  if (r.ok || r.vacio || r.largo) { try { cache.put('aud_' + mediaId, JSON.stringify(r).slice(0, 90000), 3600); } catch (e) {} }
+  return r;
+}
+
+/** Transcribe audio ya descargado (de WhatsApp o dictado desde el hub). */
+function transcribirBytes_(wa, bytes, mimeOrig, rol) {
+  const key = prop_('GEMINI_KEY');
+  if (!key) return { ok: false, error: 'Falta la propiedad GEMINI_KEY.' };
+  try {
+    const mime = String(mimeOrig || '').split(';')[0].trim() || 'audio/ogg';
     const cfg = { audioTranscriptionConfig: { mode: 'SMART', customVocabulary: audioVocabulario_() } };
     const url = 'https://generativelanguage.googleapis.com/v1beta/models/' + AUDIO_MODELO + ':generateContent';
     const pedir = function (parte) {
       return UrlFetchApp.fetch(url, { method: 'post', contentType: 'application/json', muteHttpExceptions: true,
         headers: { 'x-goog-api-key': key }, payload: JSON.stringify({ contents: [{ parts: [parte] }], generationConfig: cfg }) });
     };
-    let res = pedir({ inlineData: { mimeType: mime, data: Utilities.base64Encode(d.bytes) } });
+    let res = pedir({ inlineData: { mimeType: mime, data: Utilities.base64Encode(bytes) } });
     if (res.getResponseCode() === 400) { // si no acepta el audio adentro del pedido, se sube primero como archivo
-      const uri = subirAGemini_(key, d.bytes, mime);
+      const uri = subirAGemini_(key, bytes, mime, 'audio-whatsapp');
       if (uri) res = pedir({ fileData: { fileUri: uri, mimeType: mime } });
     }
     let body = {};
     try { body = JSON.parse(res.getContentText()); } catch (e) {}
-    const partes = (((body.candidates || [])[0] || {}).content || {}).parts || [];
-    const texto = partes.map(function (pt) {
+    const cand = (body.candidates || [])[0] || {};
+    const texto = ((cand.content || {}).parts || []).map(function (pt) {
       if (pt.text) return pt.text;
       if (pt.audioTranscription && pt.audioTranscription.text) return pt.audioTranscription.text; // así responde gemini-3.5-transcribe
       const w = pt.audioTranscription && pt.audioTranscription.words;
       return w ? w.map(function (x) { return x.word; }).join(' ') : '';
     }).join(' ').replace(/\s+/g, ' ').trim();
-    const u = body.usageMetadata || {};
-    const tin = Number(u.promptTokenCount) || 0, tout = Number(u.candidatesTokenCount) || 0;
-    const usd = (tin * AUDIO_USD_IN + tout * AUDIO_USD_OUT) / 1e6;
-    try {
-      PropertiesService.getScriptProperties().setProperty(gastoKey_(), String(gastoMes_() + usd));
-      sheet_('IA').appendRow([Date.now(), String(wa), tin, tout, usd, texto ? 'ok' : 'error',
-        texto ? '' : short_('HTTP ' + res.getResponseCode() + ' ' + res.getContentText(), 300), AUDIO_MODELO, AUDIO_MODELO, '', '', 'audio', fechaIA_(), short_(texto, 120)]);
-    } catch (e) {}
+    const vacio = !texto && res.getResponseCode() === 200 && cand.finishReason === 'STOP'; // se tocó el micrófono sin querer: no es una falla
+    registrarGemini_(wa, AUDIO_MODELO, body, !!texto || vacio, rol || 'audio', texto || (vacio ? '(audio sin palabras)' : ''), res);
+    if (vacio) return { ok: false, vacio: true, error: 'No se escuchó nada en el audio.' };
     if (!texto) {
       alerta_('gemini_error', 'No se pudo transcribir un audio', 'Gemini respondió: ' + short_('HTTP ' + res.getResponseCode() + ' ' + res.getContentText(), 300) +
         '\nSi dice algo de crédito o billing, cargá saldo en Google AI Studio. Mientras tanto los audios te llegan a vos sin transcribir.', 3600);
-      return { ok: false, motivo: 'sin texto' };
+      return { ok: false, error: 'Gemini no devolvió texto (HTTP ' + res.getResponseCode() + ').' };
     }
     return { ok: true, texto: texto };
   } catch (err) {
     console.error('Transcripción: ' + err);
-    return { ok: false, motivo: String(err) };
+    return { ok: false, error: String(err) };
   }
 }
 
-/** Sube el audio a Gemini (Files API, subida en dos pasos) y devuelve su URI. */
-function subirAGemini_(key, bytes, mime) {
+/** Hub: transcribe un audio que grabaste o subiste (para dictar un mensaje). No manda nada. */
+function hubTranscribir(b64, mime) {
+  assertOwner_();
+  if (!prop_('GEMINI_KEY')) return { ok: false, error: 'Falta la propiedad GEMINI_KEY.' };
+  let bytes;
+  try { bytes = Utilities.base64Decode(String(b64 || '')); } catch (e) { return { ok: false, error: 'El audio llegó dañado.' }; }
+  if (!bytes.length) return { ok: false, error: 'El audio está vacío.' };
+  if (bytes.length > 4 * 1024 * 1024) return { ok: false, error: 'El audio es muy largo. Probá con uno de menos de 2 minutos.' };
+  return transcribirBytes_('hub', bytes, mime, 'dictado');
+}
+
+/* ---------- Fotos ---------- */
+
+// Qué tipo de foto es, como lo ve la IA y vos en el hub. Las de FOTO_A_IA siguen la charla con la IA; las demás te llegan a vos como siempre.
+const FOTO_ETIQ = {
+  cedula: 'cédula o título del auto', tablero: 'tablero', etiqueta: 'etiqueta o comprobante de service', auto: 'el auto',
+  motor: 'el motor', pieza: 'un repuesto o insumo', captura: 'captura de pantalla', documento: 'un documento', otra: 'una foto'
+};
+const FOTO_A_IA = ['cedula', 'tablero', 'etiqueta', 'auto', 'motor', 'pieza', 'captura'];
+
+function fotosActivas_() {
+  if (!prop_('GEMINI_KEY') || String(prop_('FOTOS') || 'on').toLowerCase() === 'off') return false;
+  return gastoMes_() < topeMes_(); // pasado el tope del mes, las fotos te llegan sin leer, como antes
+}
+
+/**
+ * Una sola descarga y una sola llamada a Gemini por foto (o PDF): qué es y los datos del auto que se leen claro. Nunca datos personales
+ * (nombre, DNI, domicilio, patente, chasis ni número de motor). La foto no se manda a ninguna otra IA. El resultado queda en caché una hora
+ * (foto_<id>): doPost la lee ANTES de tomar el candado y el resto del flujo solo la consulta. Si falló, no se reintenta con el candado tomado.
+ * Devuelve { tipo: clave de FOTO_ETIQ o '', marca, modelo, anio, motor, km, detalle }.
+ */
+function analizarFoto_(wa, mediaId) {
+  const vacio = { tipo: '' };
+  const key = prop_('GEMINI_KEY');
+  if (!key || !mediaId) return vacio;
+  const cache = CacheService.getScriptCache();
+  try { const hit = cache.get('foto_' + mediaId); if (hit) return JSON.parse(hit); } catch (e) {}
+  try { if (cache.get('fotofallo_' + mediaId)) return vacio; } catch (e) {}
+  if (!fotosActivas_()) return vacio;
+  let out = vacio;
+  try {
+    paso_('foto: descargar');
+    const d = bajarMedia_(mediaId);
+    if (!d.ok) return vacio;
+    const mime = String(d.mime).split(';')[0].trim();
+    if (!/^image\//.test(mime) && mime !== 'application/pdf') { cache.put('fotofallo_' + mediaId, '1', 900); return vacio; } // un Word o un Excel no se lee
+    const parte = geminiParte_(key, d);
+    if (!parte) { cache.put('fotofallo_' + mediaId, '1', 900); return vacio; }
+    const modelo = prop_('GEMINI_VISION_MODELO') || VISION_MODELO_DEFAULT;
+    const prompt = 'Sos el asistente de LubriMóvil Bahía, un service mecánico a domicilio en Bahía Blanca, Argentina. Un cliente mandó esta imagen por WhatsApp. ' +
+      'Clasificala y sacá solo los datos del auto que se lean claro. ' +
+      'tipo: cedula (cédula verde o azul, título del auto o póliza del seguro), tablero (tablero o instrumental: testigos prendidos, mensajes, kilometraje), ' +
+      'etiqueta (etiqueta o sticker de service, factura o comprobante de un service, ticket de repuestos), auto (el auto por fuera), ' +
+      'motor (el vano del motor o una pieza montada en el auto), pieza (repuesto o envase suelto: filtro, aceite, batería, pastillas), ' +
+      'captura (captura de pantalla de un celular o una computadora, por ejemplo un presupuesto o una publicación), documento (otro papel o documento), otra (nada de lo anterior). ' +
+      'marca, modelo y anio: solo si están escritos en la imagen (en la cédula, el título, la etiqueta o el nombre del auto a la vista). ' +
+      'motor: cilindrada y combustible, por ejemplo "1.6 nafta", solo si figura; la cédula no trae la cilindrada (trae la marca y el número del motor): no la deduzcas. ' +
+      'km: los kilómetros del odómetro o de la etiqueta del último service, solo números. ' +
+      'detalle: una línea corta con lo que le sirve al mecánico (qué testigo está prendido, qué dice la etiqueta, qué aceite o repuesto es, qué se ve roto, qué dice la captura). ' +
+      'NUNCA escribas nombres de personas, DNI, domicilios, patentes, números de chasis ni números de motor. Si un dato no se ve, dejalo vacío.';
+    const cfg = { temperature: 0, maxOutputTokens: 2048, responseMimeType: 'application/json', responseSchema: { type: 'OBJECT', properties: {
+      tipo: { type: 'STRING', enum: Object.keys(FOTO_ETIQ) }, marca: { type: 'STRING' }, modelo: { type: 'STRING' }, anio: { type: 'STRING' },
+      motor: { type: 'STRING' }, km: { type: 'STRING' }, detalle: { type: 'STRING' } }, required: ['tipo'] } };
+    paso_('foto: Gemini');
+    const res = UrlFetchApp.fetch('https://generativelanguage.googleapis.com/v1beta/models/' + modelo + ':generateContent', {
+      method: 'post', contentType: 'application/json', muteHttpExceptions: true, headers: { 'x-goog-api-key': key },
+      payload: JSON.stringify({ contents: [{ parts: [{ text: prompt }, parte] }], generationConfig: cfg })
+    });
+    let body = {};
+    try { body = JSON.parse(res.getContentText()); } catch (e) {}
+    const txt = ((((body.candidates || [])[0] || {}).content || {}).parts || []).map(function (p) { return p.text || ''; }).join('');
+    let j = {};
+    try { j = JSON.parse(String(txt).replace(/^```(json)?|```$/g, '').trim()); } catch (e) {}
+    const tipo = FOTO_ETIQ[String(j.tipo || '').toLowerCase()] ? String(j.tipo).toLowerCase() : '';
+    const limpio = function (v, n) { return short_(String(v == null ? '' : v).replace(/[\r\n]+/g, ' '), n || 60); };
+    out = { tipo: tipo, marca: limpio(j.marca), modelo: limpio(j.modelo), anio: (String(j.anio || '').match(/(19|20)\d{2}/) || [''])[0],
+      motor: limpio(j.motor, 40), km: String(j.km || '').replace(/\D/g, '').slice(0, 7), detalle: limpio(j.detalle, 200) };
+    registrarGemini_(wa, modelo, body, !!tipo, 'foto', tipo ? fotoTexto_(out) : '', res);
+    if (res.getResponseCode() === 200 && tipo) { try { cache.put('foto_' + mediaId, JSON.stringify(out), 3600); } catch (e) {} }
+    else {
+      try { cache.put('fotofallo_' + mediaId, '1', 900); } catch (e) {}
+      if (res.getResponseCode() !== 200) alerta_('gemini_foto', 'No se pudo leer una foto', 'Gemini respondió: ' + short_('HTTP ' + res.getResponseCode() + ' ' + res.getContentText(), 300) + '\nMientras tanto las fotos te llegan a vos sin leer.', 3600);
+    }
+  } catch (e) { console.error('Analizar foto: ' + e); try { cache.put('fotofallo_' + mediaId, '1', 900); } catch (x) {} }
+  return out;
+}
+
+/** La foto leída como texto: así la ve la IA (como un mensaje del cliente) y vos en el hub, debajo de la foto. */
+function fotoTexto_(f) {
+  const auto = [f.marca, f.modelo, f.anio, f.motor].filter(Boolean).join(' ');
+  const datos = [auto, f.km ? String(Number(f.km)).replace(/\B(?=(\d{3})+(?!\d))/g, '.') + ' km' : '', f.detalle].filter(Boolean).join('. ');
+  return '📷 [foto leída automáticamente: ' + (FOTO_ETIQ[f.tipo] || 'una foto') + ']' + (datos ? ' ' + datos : '');
+}
+
+/** La parte del archivo para Gemini: hasta 4 MB va adentro del pedido; más grande se sube primero (hasta 40 MB). null si no se puede. */
+function geminiParte_(key, d) {
+  const mime = String(d.mime).split(';')[0];
+  if (d.bytes.length <= 4 * 1024 * 1024) return { inlineData: { mimeType: mime, data: Utilities.base64Encode(d.bytes) } };
+  if (d.bytes.length > 40 * 1024 * 1024) return null;
+  const uri = subirAGemini_(key, d.bytes, mime, 'archivo-whatsapp');
+  return uri ? { fileData: { mimeType: mime, fileUri: uri } } : null;
+}
+
+/** Sube un archivo a Gemini (Files API, subida en dos pasos) y devuelve su URI. */
+function subirAGemini_(key, bytes, mime, nombre) {
   try {
     const ini = UrlFetchApp.fetch('https://generativelanguage.googleapis.com/upload/v1beta/files', {
       method: 'post', contentType: 'application/json', muteHttpExceptions: true,
       headers: { 'x-goog-api-key': key, 'X-Goog-Upload-Protocol': 'resumable', 'X-Goog-Upload-Command': 'start',
         'X-Goog-Upload-Header-Content-Length': String(bytes.length), 'X-Goog-Upload-Header-Content-Type': mime },
-      payload: JSON.stringify({ file: { display_name: 'audio-whatsapp' } })
+      payload: JSON.stringify({ file: { display_name: nombre || 'archivo-whatsapp' } })
     });
     const hs = ini.getHeaders() || {};
     let up = '';
@@ -2131,5 +2392,270 @@ function subirAGemini_(key, bytes, mime) {
   } catch (e) {
     console.error('Subida a Gemini: ' + e);
     return '';
+  }
+}
+
+/* ===================== Copia de los adjuntos en Drive ===================== */
+
+function carpetaAdjuntos_() {
+  const id = prop_('ADJ_FOLDER_ID');
+  if (id) { try { return DriveApp.getFolderById(id); } catch (e) {} }
+  const f = DriveApp.createFolder('Adjuntos de clientes (bot LubriMóvil)');
+  PropertiesService.getScriptProperties().setProperty('ADJ_FOLDER_ID', f.getId());
+  return f;
+}
+
+/** Copia en Drive lo que manda un cliente (fotos, audios, videos, archivos): Meta los borra a los 30 días y el hub los sigue mostrando desde acá. */
+function guardarAdjunto_(wa, mediaId, tipo, nombreOrig) {
+  if (!mediaId || String(prop_('ADJ_GUARDAR') || 'si').toLowerCase() === 'no') return '';
+  const cache = CacheService.getScriptCache();
+  try { const hit = cache.get('adj_' + mediaId); if (hit) return hit; } catch (e) {}
+  try {
+    paso_('adjunto: Drive');
+    const d = bajarMedia_(mediaId);
+    if (!d.ok || d.bytes.length > 25 * 1024 * 1024) return '';
+    const mime = String(d.mime).split(';')[0].trim();
+    const ext = (mime.split('/')[1] || 'bin').replace(/[^a-z0-9]/gi, '').slice(0, 6) || 'bin';
+    const nombre = Utilities.formatDate(new Date(), TZ, 'yyyy-MM-dd_HHmm') + '_' + wa + '_' + tipo + (nombreOrig ? '_' + String(nombreOrig).replace(/[\\/:*?"<>|]/g, '').slice(0, 60) : '.' + ext);
+    const file = carpetaAdjuntos_().createFile(Utilities.newBlob(d.bytes, mime, nombre));
+    try { cache.put('adj_' + mediaId, file.getId(), 21600); } catch (e) {}
+    return file.getId();
+  } catch (e) {
+    logError_(wa, 'adjunto', 'error', 'No se pudo copiar a Drive: ' + short_(String(e), 250));
+    return '';
+  }
+}
+
+/** El id en Drive de un archivo que mandó un cliente (columna adjunto de Mensajes), o ''. */
+function adjuntoDe_(mediaId) {
+  try {
+    const sh = sheet_('Mensajes'), last = sh.getLastRow();
+    if (last < 2 || !mediaId) return '';
+    const f = sh.getRange(2, 9, last - 1, 1).createTextFinder(String(mediaId)).matchEntireCell(true).findNext();
+    return f ? String(sh.getRange(f.getRow(), 11).getValue() || '') : '';
+  } catch (e) { return ''; }
+}
+
+/* ===================== Reacciones y "gracias" ===================== */
+
+const CORTESIA_CLAVE = /^(gracias+|grax|graciass+|ok+|oki|okey|okay|oka|dale+|genial|perfecto|listo|joya|barbaro|buenisimo|excelente|igualmente|saludos|abrazo|slds)$/;
+const CORTESIA_PAL = ['muchas', 'muchisimas', 'mil', 'de', 'nada', 'a', 'vos', 'te', 'nico', 'che', 'bien', 'muy', 'sos', 'un', 'una', 'genio', 'crack', 'capo',
+  'buen', 'buena', 'dia', 'dias', 'tarde', 'tardes', 'noche', 'noches', 'todo', 'ahi', 'entonces', 'si', 'bueno', 'espero', 'quedo', 'atento', 'aviso', 'hablamos', 'jaja', 'jajaja', 'y', 'por'];
+const CORTESIA_EMOJI = /👍|🙏|🙌|👌|😊|🙂|❤|💪|🤝|😁|😀/;
+
+/** "Gracias", "ok", "dale, mil gracias", "👍": un mensaje que no pide nada. Con una pregunta o un número ya no lo es. */
+function soloCortesia_(t) {
+  const s = String(t || '').trim();
+  if (!s || s.length > 80 || /[?¿\d]/.test(s)) return false;
+  const pal = norm_(s).split(' ').filter(Boolean);
+  if (!pal.length) return CORTESIA_EMOJI.test(s);
+  return pal.length <= 10 && pal.some(function (p) { return CORTESIA_CLAVE.test(p); }) && pal.every(function (p) { return CORTESIA_CLAVE.test(p) || CORTESIA_PAL.indexOf(p) >= 0; });
+}
+
+/** Lo último que salió para este cliente: { a: autor (bot o nico), t: texto }, o null. */
+function ultimoOut_(wa) { try { return JSON.parse(CacheService.getScriptCache().get('ultout_' + wa) || 'null'); } catch (e) { return null; } }
+
+/** Reacciona al "gracias" con REACCION_CORTESIA (👍 por defecto; no = apagado). La reacción no se cobra como un mensaje. true si salió. */
+function reaccionCortesia_(wa, msgId) {
+  const e = String(prop_('REACCION_CORTESIA') || '👍').trim();
+  if (!e || /^no$/i.test(e)) return false;
+  try { return reaccionar_(wa, msgId, e.slice(0, 8)).ok; } catch (er) { console.error('reacción: ' + er); return false; }
+}
+
+/** Reacción con un emoji a un mensaje del cliente (emoji vacío = la saca). Queda anotada en la fila del mensaje, columna estado, como "reac:👍". */
+function reaccionar_(wa, msgId, emoji) {
+  if (!msgId) return { ok: false, error: 'Falta el mensaje.' };
+  emoji = String(emoji || '');
+  const r = api_({ messaging_product: 'whatsapp', recipient_type: 'individual', to: String(wa), type: 'reaction', reaction: { message_id: String(msgId), emoji: emoji } });
+  if (r.ok) anotarReaccion_(msgId, emoji);
+  else logError_(String(wa), 'reacción', r.code, r.error);
+  return r;
+}
+function anotarReaccion_(msgId, emoji) {
+  try {
+    const sh = sheet_('Mensajes'), last = sh.getLastRow();
+    if (last < 2) return;
+    const from = Math.max(2, last - MAX_FILAS_LECTURA + 1);
+    const f = sh.getRange(from, 7, last - from + 1, 1).createTextFinder(String(msgId)).matchEntireCell(true).findNext();
+    if (!f || String(sh.getRange(f.getRow(), 3).getValue()) !== 'in') return;
+    sh.getRange(f.getRow(), 8).setValue(emoji ? 'reac:' + emoji : '');
+  } catch (e) { console.error('anotarReaccion_: ' + e); }
+}
+
+const REACCIONES_HUB = ['👍', '❤️', '😂', '🙏', '👌'];
+/** Hub: reaccionás a un mensaje del cliente. */
+function hubReaccionar(wa, msgId, emoji) {
+  assertOwner_();
+  emoji = String(emoji || '');
+  if (emoji && REACCIONES_HUB.indexOf(emoji) < 0) emoji = '👍';
+  const r = reaccionar_(String(wa), String(msgId || ''), emoji);
+  bump_();
+  return { ok: r.ok, error: r.ok ? '' : 'WhatsApp no aceptó la reacción: ' + r.error };
+}
+
+/* ===================== Mensajes juntos ===================== */
+
+/**
+ * Partes de una respuesta: las cortas se juntan en un solo mensaje (con un renglón en blanco). Si juntas quedarían largas (más de PARTIR_MAX letras,
+ * 400 si no está) van separadas, para que no sea un choclo. Cada mensaje de servicio se cobra.
+ */
+function juntarPartes_(partes) {
+  const max = Number(prop_('PARTIR_MAX')) || 400, out = [];
+  partes.forEach(function (x) {
+    const u = out.length - 1;
+    if (u >= 0 && (out[u] + '\n\n' + x).length <= max) out[u] = out[u] + '\n\n' + x;
+    else out.push(x);
+  });
+  return out;
+}
+
+/* ===================== Hub: pulir un mensaje ===================== */
+
+/** Hub: escribís o dictás algo rápido y la IA propone el texto prolijo para el cliente. No manda nada: lo revisás y lo mandás vos. */
+function hubPulirMensaje(wa, borrador) {
+  assertOwner_();
+  borrador = String(borrador || '').trim();
+  if (!borrador) return { ok: false, error: 'Escribí o dictá el mensaje primero.' };
+  if (!prop_('ANTHROPIC_KEY')) return { ok: false, error: 'Falta ANTHROPIC_KEY.' };
+  wa = String(wa);
+  const sh = sheet_('Mensajes'), last = sh.getLastRow(), lineas = [];
+  let yaEscribio = false;
+  if (last >= 2) {
+    const from = Math.max(2, last - MAX_FILAS_LECTURA + 1);
+    sh.getRange(from, 1, last - from + 1, 6).getValues().forEach(function (r) {
+      if (String(r[1]) !== wa || String(r[4]) === 'cola') return;
+      const t = textoCelda_(r[5]).trim(); if (!t) return;
+      if (r[2] === 'out' && r[3] === 'nico') yaEscribio = true;
+      lineas.push((r[2] === 'in' ? 'Cliente: ' : r[3] === 'bot' ? 'Asistente automático: ' : 'Nico: ') + short_(t, 400));
+    });
+  }
+  const system = 'Ayudás a Nico, de LubriMóvil Bahía (service mecánico a domicilio en Bahía Blanca), a escribir mensajes de WhatsApp para sus clientes. ' +
+    'Reescribí el borrador de Nico para mandarlo tal cual. Habla Nico en primera persona singular: el trabajo lo hace él solo, así que nunca "hacemos" ni "nosotros". ' +
+    'Castellano rioplatense con voseo (vos, tenés, podés), cálido y directo, corto, como escribe una persona por WhatsApp. ' +
+    'Sin frases armadas ("no dudes en", "quedo a disposición", "espero que te encuentres bien"), sin guiones largos y como mucho un emoji. ' +
+    'Mantené TODOS los datos del borrador (precios, días, horarios, direcciones, repuestos, modelos) sin cambiarlos. No agregues información, precios, plazos ni promesas que no estén en el borrador. ' +
+    'Si el borrador es una pregunta, que siga siendo una pregunta clara. ' +
+    (yaEscribio ? 'Nico ya le escribió antes en esta charla: no saludes de nuevo ni te presentes. ' : 'Es el primer mensaje de Nico en esta charla: podés arrancar con un saludo corto y "soy Nico de LubriMóvil". ') +
+    'Contestá con la herramienta propuesta.';
+  const tool = { name: 'propuesta', description: 'Mensaje listo para enviar.', input_schema: { type: 'object', properties: { texto: { type: 'string' } }, required: ['texto'] } };
+  const mod = IA_MODELOS[String(prop_('PULIR_MODELO') || 'sonnet').toLowerCase().trim()] || IA_MODELOS.sonnet; // redactar bien vale más que el costo: se usa pocas veces
+  const r = iaLlamar_('hub:' + wa, mod, [{ type: 'text', text: system }], [tool],
+    [{ role: 'user', content: (lineas.length ? 'CONVERSACIÓN RECIENTE:\n' + lineas.slice(-12).join('\n') + '\n\n' : '') + 'BORRADOR DE NICO:\n' + borrador.slice(0, 3000) }], 1500, 'pulir');
+  if (!r || !r.texto) return { ok: false, error: 'La IA no respondió. Probá de nuevo.' };
+  return { ok: true, texto: String(r.texto).replace(/\s*[—–]\s*/g, ', ').trim() };
+}
+
+/* ===================== Hub: aviso de versión vieja ===================== */
+
+/** Los disparadores corren el código guardado (clasp push); el hub y el webhook, el de su implementación. colaWebhook anota la versión guardada. */
+function marcarVersion_() { const p = PropertiesService.getScriptProperties(); if (p.getProperty('VERSION_GUARDADA') !== BOT_VERSION) p.setProperty('VERSION_GUARDADA', BOT_VERSION); }
+function versionNum_(v) { return String(v || '').split('.').reduce(function (a, x) { return a * 1000 + (Number(x) || 0); }, 0); }
+/** Hub: avisa si la implementación quedó atrás del código guardado (se guardó con guardar.bat y no se publicó). */
+function hubVersiones() {
+  assertOwner_();
+  const g = String(prop_('VERSION_GUARDADA') || '');
+  return { hub: BOT_VERSION, guardada: g, vieja: !!g && versionNum_(g) > versionNum_(BOT_VERSION) };
+}
+
+/* ===================== Mensajes programados ===================== */
+
+const H_PROG = ['id', 'wa_id', 'cuando_ts', 'cuando', 'texto', 'estado', 'detalle', 'creado_ts']; // estado: pendiente | enviando | enviado | error | cancelado
+
+function progHoja_() {
+  const ss = ss_();
+  let sh = ss.getSheetByName('Programados');
+  if (!sh) {
+    sh = ss.insertSheet('Programados');
+    sh.getRange('B:B').setNumberFormat('@');
+    sh.getRange('E:E').setNumberFormat('@');
+    sh.getRange(1, 1, 1, H_PROG.length).setValues([H_PROG]).setFontWeight('bold');
+    sh.setFrozenRows(1);
+  }
+  return sh;
+}
+
+/** Hub: deja un mensaje para que salga solo a una hora (hasta 60 días para adelante). */
+function hubProgramar(wa, texto, cuandoTs) {
+  assertOwner_();
+  texto = String(texto || '').trim().slice(0, 4000);
+  const ts = Number(cuandoTs) || 0;
+  if (!texto) return { ok: false, error: 'Escribí el mensaje primero.' };
+  if (ts < Date.now() + 60000) return { ok: false, error: 'Elegí un día y hora a partir de dentro de un minuto.' };
+  if (ts > Date.now() + 60 * 86400000) return { ok: false, error: 'Se puede programar hasta 60 días para adelante.' };
+  if (!chatRow_(wa)) return { ok: false, error: 'No encontré ese chat.' };
+  const id = 'p' + Date.now().toString(36) + Math.floor(Math.random() * 1e4).toString(36);
+  progHoja_().appendRow([id, String(wa), ts, Utilities.formatDate(new Date(ts), TZ, 'dd/MM/yyyy HH:mm'), celdaTexto_(texto), 'pendiente', '', Date.now()]);
+  try { const ca = CacheService.getScriptCache(), prox = Number(ca.get('prog_prox')) || 0; if (!prox || ts < prox) ca.put('prog_prox', String(ts), 21600); } catch (e) {}
+  return { ok: true, id: id };
+}
+
+/** Hub: los programados de un chat (pendientes y los de la última semana). */
+function hubProgramados(wa) {
+  assertOwner_();
+  const sh = progHoja_();
+  if (sh.getLastRow() < 2) return { ok: true, items: [] };
+  const v = sh.getRange(2, 1, sh.getLastRow() - 1, H_PROG.length).getValues();
+  return { ok: true, items: v.filter(function (r) { return String(r[1]) === String(wa) && (r[5] === 'pendiente' || (r[5] !== 'cancelado' && Date.now() - Number(r[2]) < 7 * 86400000)); })
+    .map(function (r) { return { id: String(r[0]), ts: Number(r[2]), texto: textoCelda_(r[4]), estado: String(r[5]), detalle: String(r[6]) }; })
+    .sort(function (a, b) { return a.ts - b.ts; }) };
+}
+
+function hubCancelarProgramado(id) {
+  assertOwner_();
+  const sh = progHoja_();
+  if (sh.getLastRow() < 2) return { ok: false, error: 'No lo encontré.' };
+  const ids = sh.getRange(2, 1, sh.getLastRow() - 1, 1).getValues();
+  for (let i = 0; i < ids.length; i++) if (String(ids[i][0]) === String(id)) {
+    const est = sh.getRange(i + 2, 6).getValue();
+    if (est !== 'pendiente') return { ok: false, error: 'Ya no está pendiente (' + est + ').' };
+    sh.getRange(i + 2, 6).setValue('cancelado');
+    return { ok: true };
+  }
+  return { ok: false, error: 'No lo encontré.' };
+}
+
+/**
+ * Corre en colaWebhook (cada minuto): manda los programados que ya llegaron a su hora. Con la ventana de 24 h abierta sale como mensaje tuyo;
+ * cerrada, sale el aviso (plantilla) y tu mensaje queda en cola hasta que responda, igual que desde el hub. Casi siempre termina sin abrir la planilla.
+ */
+function enviarProgramados_() {
+  const ca = CacheService.getScriptCache(), prox = Number(ca.get('prog_prox')) || 0;
+  if (prox && Date.now() < prox) return; // el próximo todavía no llegó (la hoja se mira como mucho cada 15 minutos)
+  const ahora = Date.now();
+  const sh = ss_().getSheetByName('Programados');
+  let sig = ahora + 15 * 60000, hay = false;
+  const v = sh && sh.getLastRow() >= 2 ? sh.getRange(2, 1, sh.getLastRow() - 1, H_PROG.length).getValues() : [];
+  v.forEach(function (r) { if (r[5] === 'pendiente') { if (Number(r[2]) <= ahora) hay = true; else sig = Math.min(sig, Number(r[2])); } });
+  try { ca.put('prog_prox', String(sig), 21600); } catch (e) {}
+  if (!hay) return;
+  const lock = LockService.getScriptLock();
+  if (!lock.tryLock(20000)) { try { ca.remove('prog_prox'); } catch (e) {} return; } // ocupado: se prueba en el próximo minuto
+  try {
+    v.forEach(function (r, i) {
+      if (r[5] !== 'pendiente' || Number(r[2]) > ahora) return;
+      if (sh.getRange(i + 2, 6).getValue() !== 'pendiente') return; // lo cancelaste recién
+      sh.getRange(i + 2, 6).setValue('enviando'); // que otra ejecución no lo mande dos veces
+      let res;
+      try {
+        const f = chatRow_(String(r[1]));
+        if (!f) res = { ok: false, error: 'No encontré el chat.' };
+        else {
+          const c = readChat_(f.sh, f.row), ctx = { c: c, row: f.row, sh: f.sh };
+          const abierta = Date.now() - (Number(c.ultimo_in_ts) || 0) < VENTANA_MS - 5 * 60000; // con margen: si está por cerrarse, va con aviso
+          res = abierta ? enviarComoNico_(ctx, textoCelda_(r[4])) : avisoConCola_(ctx, textoCelda_(r[4]));
+          if (res.ok) res.detalle = abierta ? 'salió' : 'ventana cerrada: salió el aviso y tu mensaje sale cuando responda';
+          saveChat_(ctx);
+        }
+      } catch (e) { res = { ok: false, error: String(e) }; }
+      sh.getRange(i + 2, 6, 1, 2).setValues([[res.ok ? 'enviado' : 'error', res.ok ? res.detalle : String(res.error || '').slice(0, 200)]]);
+      if (!res.ok) {
+        logError_(String(r[1]), 'programado', String(r[0]), String(res.error || '').slice(0, 200));
+        alerta_('prog_' + r[0], 'No salió un mensaje programado', 'Cliente +' + r[1] + ': "' + short_(textoCelda_(r[4]), 150) + '"\nError: ' + short_(res.error, 200), 3600);
+      }
+    });
+    bump_();
+  } finally {
+    try { SpreadsheetApp.flush(); } catch (x) {}
+    try { lock.releaseLock(); } catch (x) {}
   }
 }
