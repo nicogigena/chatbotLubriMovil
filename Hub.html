@@ -131,6 +131,20 @@
   .reacbar{display:flex;gap:4px;margin-top:4px;flex-wrap:wrap}
   .reacbar button{border:1px solid var(--line);background:#fff;border-radius:999px;padding:2px 7px;font-size:16px;cursor:pointer}
   .reacbar button.quitar{font-size:12px;color:var(--muted)}
+  .pill.et{background:#efe7ff;color:#5b3aa8}
+  .pill.et.e0{background:#e6f0ff;color:#1f5fbf} .pill.et.e1{background:#e2f4e8;color:#17703a} .pill.et.e2{background:#ececec;color:#444} .pill.et.e3{background:#ffe3e1;color:#a3221c}
+  #etiq{flex:none;border:1px solid #c9d0d4;background:#fff;border-radius:9px;padding:6px 6px;font-size:13px;max-width:150px}
+  #responder{display:none}
+  .antes{display:block;margin:4px auto 10px;border:1px solid #c9d0d4;background:#fff;border-radius:999px;padding:5px 12px;font-size:12.5px;cursor:pointer;color:var(--ink)}
+  .principio{text-align:center;color:var(--muted);font-size:12px;margin:4px 0 10px}
+  #metfondo{display:none;position:fixed;inset:0;background:rgba(0,0,0,.45);z-index:50;align-items:center;justify-content:center;padding:14px}
+  #metcaja{background:#fff;border-radius:12px;max-width:420px;width:100%;max-height:88vh;overflow:auto;padding:14px 16px;position:relative;font-size:14px;line-height:1.45}
+  #metcaja h3{margin:0 0 8px;font-size:16px}
+  #metcaja .x{position:absolute;top:8px;right:10px;border:0;background:none;font-size:18px;cursor:pointer;color:var(--muted)}
+  #metcaja .grupo{border-top:1px solid var(--line);padding-top:8px;margin-top:8px}
+  #metcaja .fila{display:flex;justify-content:space-between;gap:10px}
+  #metcaja .fila b{white-space:nowrap}
+  #metcaja .nota{color:var(--muted);font-size:12px;margin-top:8px}
   #avisoVersion{background:#fdecec;color:#7a1610;border-bottom:2px solid #b42318;padding:8px 14px;font-size:13.5px;font-weight:600}
   #err{display:none;background:#ffe3e1;color:#8c1a14;border-radius:8px;padding:8px 10px;font-size:13px;margin-bottom:7px}
   #conn{display:none;background:#ffe3e1;color:#8c1a14;padding:6px 12px;font-size:13px;text-align:center}
@@ -155,6 +169,7 @@
     <div class="topbar">
       <div class="t"><b>LUBRI</b>MÓVIL · Hub</div>
       <div class="sp"></div>
+      <button class="iconbtn" id="metricas" title="Números del mes">📊</button>
       <button class="iconbtn" id="reload" title="Actualizar">&#x21bb;</button>
     </div>
     <div id="conn">Sin conexión con el servidor. Reintentando…</div>
@@ -174,6 +189,8 @@
         <button class="iconbtn" id="back" style="color:var(--ink)">&#x2190;</button>
         <div class="info"><div class="n" id="cn"></div><div class="s" id="cs"></div></div>
         <button class="btn" id="resumir" title="Resumen del chat (no se guarda)">Resumir</button>
+        <select id="etiq" title="Etiqueta del chat"></select>
+        <button class="btn" id="responder" title="El chat vuelve al bot y el bot contesta ya lo último que escribió el cliente">Que responda el bot</button>
         <button class="btn" id="toggle"></button>
         <a class="btn" id="wa" href="#">WhatsApp</a>
       </div>
@@ -217,12 +234,16 @@
   </section>
 </div>
 
+<div id="metfondo"><div id="metcaja"><button class="x" id="metx" title="Cerrar">✕</button><div id="metcuerpo">Cargando…</div></div></div>
+
 <script>
 (function(){
   var TZ = 'America/Argentina/Buenos_Aires';
   var chats = [], cur = null, msgs = [], ver = null, filter = 'all', q = '', quick = [], sending = false, skip = 0;
   var pend = [], pendN = 0, confirmados = {}; // mensajes que escribiste y todavía se están enviando (se muestran al instante)
-  var REACCIONES = ['👍', '❤️', '😂', '🙏', '👌'], REAC_LOCAL = {}, reacAbierta = ''; // reacciones: las tuyas se ven al instante
+  var REACCIONES = ['👍', '❤️', '😂', '🙏', '👌'], REAC_LOCAL = {}, reacAbierta = '';
+  var ETIQUETAS = [], ET_PEND = {}; // etiquetas: la que tocaste se ve al instante, aunque llegue una lista vieja
+  var VIEJOS = {}, DESDE = {}; // mensajes anteriores ya cargados por chat, y desde qué fila de la planilla // reacciones: las tuyas se ven al instante
   var $ = function(id){ return document.getElementById(id); };
   var run = function(){ return google.script.run; };
 
@@ -273,7 +294,7 @@
       if (filter === 'unread' && !(c.no_leidos > 0)) return false;
       if (filter === 'humano' && c.estado !== 'humano') return false;
       if (!qq) return true;
-      return (c.nombre + ' ' + c.wa_id + ' ' + c.ultimo_texto).toLowerCase().indexOf(qq) >= 0;
+      return (c.nombre + ' ' + c.wa_id + ' ' + c.ultimo_texto + ' ' + etiquetaDe(c)).toLowerCase().indexOf(qq) >= 0;
     });
     if (!vis.length){ box.appendChild(el('div', 'empty', chats.length ? 'No hay chats con ese filtro.' : 'Todavía no hay conversaciones. Cuando alguien le escriba al bot, aparece acá.')); return; }
     vis.forEach(function(c){
@@ -285,12 +306,18 @@
       if (c.origen && c.origen.indexOf('anuncio') === 0) r2.appendChild(el('span', 'pill ad', 'ANUNCIO'));
       if (c.aviso === 'enviado') r2.appendChild(el('span', 'pill aviso', 'AVISO'));
       else if (c.aviso === 'perdido') r2.appendChild(el('span', 'pill perdido', 'PERDIDO'));
+      var et = etiquetaDe(c); if (et) r2.appendChild(el('span', 'pill et e' + ETIQUETAS.indexOf(et), et.toUpperCase()));
       r2.appendChild(el('span', 'pill ' + c.estado, estadoLabel(c.estado)));
       if (c.no_leidos > 0) r2.appendChild(el('span', 'badge', String(c.no_leidos)));
       b.appendChild(r1); b.appendChild(r2); r.appendChild(b);
       r.onclick = function(){ openChat(c.wa_id); };
       box.appendChild(r);
     });
+  }
+
+  function etiquetaDe(c){
+    if (ET_PEND[c.wa_id] !== undefined){ if (String(c.etiqueta || '') === ET_PEND[c.wa_id]) delete ET_PEND[c.wa_id]; else return ET_PEND[c.wa_id]; }
+    return String(c.etiqueta || '');
   }
 
   /* ---------- conversación ---------- */
@@ -305,6 +332,8 @@
     var t = $('toggle');
     if (c.estado === 'humano'){ t.textContent = 'Devolver al bot'; t.className = 'btn'; }
     else { t.textContent = 'Tomar el chat'; t.className = 'btn primary'; }
+    $('responder').style.display = c.estado === 'humano' && c.ventana_ms > 0 ? '' : 'none';
+    pintarEtiq(c);
     $('wa').href = 'https://wa.me/' + c.wa_id;
     var open = c.ventana_ms > 0;
     $('composer').style.display = open ? 'block' : 'none';
@@ -480,6 +509,10 @@
     var box = $('msgs');
     var nearBottom = box.scrollHeight - box.scrollTop - box.clientHeight < 140 || !box.firstChild;
     box.innerHTML = '';
+    if (cur && (DESDE[cur] || 2) > 2){
+      var ba = el('button', 'antes', '⬆ Cargar mensajes anteriores'); ba.type = 'button'; ba.title = 'Trae los mensajes más viejos de este chat';
+      ba.onclick = cargarAntes; box.appendChild(ba);
+    } else if (cur && VIEJOS[cur]) box.appendChild(el('div', 'principio', 'Principio de la charla.'));
     var lastDay = '', auto = {}, nf = 0;
     for (var q2 = msgs.length - 1; q2 >= 0 && nf < FOTOS_AUTO; q2--) if (msgs[q2].media_id && msgs[q2].tipo === 'image'){ auto[msgs[q2].media_id] = true; nf++; }
     msgs.forEach(function(m, i){
@@ -593,7 +626,23 @@
   function loadMessages(){
     if (!cur) return;
     var wa = cur;
-    run().withSuccessHandler(function(r){ if (wa === cur) renderMessages(r); }).withFailureHandler(fail).hubMessages(wa);
+    run().withSuccessHandler(function(r){
+      if (wa !== cur) return;
+      if (!VIEJOS[wa]) DESDE[wa] = (r && r.desde) || 2;
+      renderMessages({ msgs: (VIEJOS[wa] || []).concat((r && r.msgs) || []) });
+    }).withFailureHandler(fail).hubMessages(wa);
+  }
+  function cargarAntes(){
+    var wa = cur, box = $('msgs'), b = box.querySelector('.antes'); if (!wa) return;
+    if (b){ b.disabled = true; b.textContent = 'Buscando…'; }
+    run().withSuccessHandler(function(r){
+      if (wa !== cur) return;
+      var alto = box.scrollHeight, arriba = box.scrollTop;
+      VIEJOS[wa] = ((r && r.msgs) || []).concat(VIEJOS[wa] || []); DESDE[wa] = (r && r.desde) || 2;
+      var actuales = msgs.filter(function(m){ return !(VIEJOS[wa] || []).some(function(v){ return v.id && v.id === m.id; }); });
+      renderMessages({ msgs: VIEJOS[wa].concat(actuales) });
+      scrollPropio = Date.now(); box.scrollTop = box.scrollHeight - alto + arriba; // queda donde estabas, con lo viejo arriba
+    }).withFailureHandler(function(){ if (b){ b.disabled = false; b.textContent = 'No se pudo. Reintentar'; } }).hubMessagesAntes(wa, DESDE[wa] || 2);
   }
 
   function refresh(){
@@ -803,6 +852,60 @@
       if (wa === cur){ $('txt').value = ''; autosize(); $('sugerido').style.display = 'none'; cargarProgramados(); }
     }).withFailureHandler(function(){ b.disabled = false; showErr('No se pudo programar.'); }).hubProgramar(wa, t, ts);
   };
+
+  /* ---------- etiquetas ---------- */
+  function pintarEtiq(c){
+    var sel = $('etiq'), act = etiquetaDe(c);
+    sel.innerHTML = '';
+    var o0 = el('option', null, 'Sin etiqueta'); o0.value = ''; sel.appendChild(o0);
+    ETIQUETAS.concat(act && ETIQUETAS.indexOf(act) < 0 ? [act] : []).forEach(function(e){ var o = el('option', null, e); o.value = e; sel.appendChild(o); });
+    sel.value = act;
+  }
+  $('etiq').onchange = function(){
+    var c = chatInfo(); if (!c) return;
+    var v = $('etiq').value, wa = c.wa_id, antes = etiquetaDe(c);
+    ET_PEND[wa] = v; renderChats(chats); showErr('');
+    run().withSuccessHandler(function(r){
+      if (!r || !r.ok){ ET_PEND[wa] = antes; renderChats(chats); if (wa === cur) renderHead(); showErr((r && r.error) || 'No se pudo poner la etiqueta.'); }
+    }).withFailureHandler(function(){ ET_PEND[wa] = antes; renderChats(chats); if (wa === cur) renderHead(); showErr('No se pudo poner la etiqueta.'); }).hubSetEtiqueta(wa, v);
+  };
+  run().withSuccessHandler(function(l){ ETIQUETAS = l || []; renderChats(chats); if (cur) renderHead(); }).hubEtiquetas();
+
+  /* ---------- que responda el bot ---------- */
+  $('responder').onclick = function(){
+    var c = chatInfo(); if (!c) return;
+    var b = $('responder'), wa = c.wa_id; b.disabled = true; b.textContent = 'El bot está contestando…'; showErr('');
+    run().withSuccessHandler(function(r){
+      b.disabled = false; b.textContent = 'Que responda el bot';
+      if (!r || !r.ok){ showErr((r && r.error) || 'No se pudo.'); return; }
+      refresh();
+    }).withFailureHandler(function(){ b.disabled = false; b.textContent = 'Que responda el bot'; showErr('No se pudo. Fijate en el chat si el bot contestó antes de reintentar.'); }).hubDevolverResponder(wa);
+  };
+
+  /* ---------- números del mes ---------- */
+  function filaMet(box, a, b){ var f = el('div', 'fila'); f.appendChild(el('span', null, a)); f.appendChild(el('b', null, b)); box.appendChild(f); }
+  function usd(n){ return 'US$ ' + (Math.round(n * 100) / 100).toFixed(2); }
+  $('metricas').onclick = function(){
+    $('metfondo').style.display = 'flex'; var cu = $('metcuerpo'); cu.textContent = 'Contando…';
+    run().withSuccessHandler(function(r){
+      cu.innerHTML = '';
+      if (!r || !r.ok){ cu.textContent = 'No se pudo calcular.'; return; }
+      cu.appendChild(el('h3', null, 'Números de ' + r.mes + ' (día ' + r.dia + ' de ' + r.diasMes + ')'));
+      var g1 = el('div', 'grupo'); g1.appendChild(el('div', null, 'Mensajes que salieron (WhatsApp los cobra pasados los ' + r.gratis + ' gratis)'));
+      filaMet(g1, 'Hoy', String(r.outHoy)); filaMet(g1, 'En el mes', r.outMes + ' (del bot: ' + r.outBot + ')');
+      filaMet(g1, 'Proyección a fin de mes', String(r.proy)); filaMet(g1, 'Costo hasta hoy', usd(r.usdMes)); filaMet(g1, 'Costo proyectado', usd(r.usdProy));
+      cu.appendChild(g1);
+      var g2 = el('div', 'grupo'); g2.appendChild(el('div', null, 'Consultas del mes'));
+      filaMet(g2, 'Clientes que escribieron', String(r.clientes)); filaMet(g2, 'Charlas nuevas', String(r.charlasNuevas));
+      filaMet(g2, 'Fichas que te llegaron', String(r.fichas)); filaMet(g2, 'Chats con precio enviado', String(r.precios));
+      (r.etiquetas || []).forEach(function(x){ filaMet(g2, 'Etiqueta ' + x.e, String(x.n)); });
+      cu.appendChild(g2);
+      var g3 = el('div', 'grupo'); filaMet(g3, 'Gasto de IA (Claude y Gemini)', usd(r.iaUsd) + ' de ' + usd(r.iaTope)); cu.appendChild(g3);
+      cu.appendChild(el('div', 'nota', 'La proyección es el promedio por día del mes por los días que tiene. Las fichas y precios cuentan la última consulta de cada chat; las etiquetas, los chats que se movieron este mes.'));
+    }).withFailureHandler(function(){ cu.textContent = 'No se pudo calcular.'; }).hubMetricas();
+  };
+  $('metx').onclick = function(){ $('metfondo').style.display = 'none'; };
+  $('metfondo').addEventListener('mousedown', function(e){ if (e.target === $('metfondo')) $('metfondo').style.display = 'none'; });
 
   /* ---------- aviso si el hub quedó en una versión vieja ---------- */
   function chequearVersion(){
