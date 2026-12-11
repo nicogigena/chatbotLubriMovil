@@ -237,7 +237,7 @@
             <button class="btn primary" id="send">Enviar</button>
           </div>
           <input type="file" id="archivoAudio" accept="audio/*" style="display:none">
-          <input type="file" id="archivoEnviar" accept="audio/mpeg,audio/mp4,audio/x-m4a,audio/ogg,audio/aac,.mp3,.m4a,.ogg,.opus,.aac" style="display:none">
+          <input type="file" id="archivoEnviar" accept="audio/mpeg,audio/mp4,audio/x-m4a,audio/ogg,audio/aac,audio/webm,.mp3,.m4a,.ogg,.opus,.aac,.webm" style="display:none">
         </div>
       </div>
     </div>
@@ -816,11 +816,6 @@
     $('audioT').textContent = AUDIO_AYUDA;
     $('audiobox').style.display = 'block';
   }
-  function mimeEnvio(){
-    var ops = ['audio/ogg;codecs=opus', 'audio/mp4;codecs=mp4a.40.2', 'audio/mp4'];
-    for (var i = 0; i < ops.length; i++){ try { if (window.MediaRecorder && MediaRecorder.isTypeSupported(ops[i])) return ops[i]; } catch (e) {} }
-    return '';
-  }
   function audioCerrar(){
     if (AU.url){ try { URL.revokeObjectURL(AU.url); } catch (e) {} AU.url = ''; }
     AU.blob = null; AU.wa = null; $('audioPrev').removeAttribute('src'); $('audiobox').style.display = 'none';
@@ -832,6 +827,72 @@
     $('audioPrev').src = AU.url; $('audioPrev').style.display = ''; $('audioEnviar').style.display = '';
     $('audioT').textContent = nombre ? 'Audio para mandar: ' + nombre : 'Escuchalo antes de mandarlo:';
     $('audiobox').style.display = 'block';
+  }
+  /* WebM (lo que graba Chrome/Brave/Edge) -> Ogg Opus, sin recodificar: WhatsApp solo acepta ogg con opus y así llega como nota de voz */
+  function webmAOgg(buf){
+    var u = new Uint8Array(buf), p = 0, head = null, canales = 1, frames = [];
+    var MASTER = { 0x18538067: 1, 0x1F43B675: 1, 0xA0: 1, 0x1654AE6B: 1, 0xAE: 1, 0xE1: 1 };
+    function vint(conMarca){
+      var b = u[p], len = 1, m = 0x80;
+      while (len <= 8 && !(b & m)){ len++; m >>= 1; }
+      if (len > 8) throw new Error('webm dañado');
+      var v = conMarca ? b : (b & (m - 1)), todoUnos = (b & (m - 1)) === (m - 1);
+      for (var i = 1; i < len; i++){ v = v * 256 + u[p + i]; if (u[p + i] !== 0xFF) todoUnos = false; }
+      p += len;
+      return { v: v, len: len, desconocido: !conMarca && todoUnos };
+    }
+    while (p < u.length - 2){
+      var id = vint(true).v, sz = vint(false), ini = p;
+      if (MASTER[id]) continue; // se entra al contenido (Segment y Cluster pueden venir con tamaño desconocido)
+      if (sz.desconocido) break;
+      if (id === 0x63A2) head = u.slice(ini, ini + sz.v); // CodecPrivate = OpusHead
+      else if (id === 0x9F){ canales = 0; for (var k = 0; k < sz.v; k++) canales = canales * 256 + u[ini + k]; }
+      else if (id === 0xA3 || id === 0xA1){ // SimpleBlock o Block: pista, tiempo (2 bytes), flags y el paquete opus
+        var q = p; vint(false); var flags = u[p + 2], dat = p + 3; p = q;
+        if (flags & 0x06) throw new Error('webm con lacing');
+        frames.push(u.slice(dat, ini + sz.v));
+      }
+      p = ini + sz.v;
+    }
+    if (!frames.length) throw new Error('el audio no trae opus');
+    if (!head || head.length < 19 || String.fromCharCode.apply(null, head.slice(0, 8)) !== 'OpusHead'){
+      head = new Uint8Array(19); 'OpusHead'.split('').forEach(function(c, i){ head[i] = c.charCodeAt(0); });
+      head[8] = 1; head[9] = canales || 1; head[10] = 0x38; head[11] = 0x01; // pre-skip 312
+      head[12] = 0x80; head[13] = 0xBB; // 48000 Hz
+    }
+    var vendor = 'LubriMovil';
+    var tags = new Uint8Array(8 + 4 + vendor.length + 4);
+    'OpusTags'.split('').forEach(function(c, i){ tags[i] = c.charCodeAt(0); });
+    tags[8] = vendor.length; for (var j = 0; j < vendor.length; j++) tags[12 + j] = vendor.charCodeAt(j);
+    var CRC = []; for (var n = 0; n < 256; n++){ var c = n << 24; for (var b = 0; b < 8; b++) c = (c & 0x80000000) ? ((c << 1) ^ 0x04C11DB7) : (c << 1); CRC[n] = c >>> 0; }
+    var serie = (Math.random() * 0x7FFFFFFF) | 0, nPag = 0, salida = [];
+    function pagina(pkt, granulo, tipo){
+      var seg = []; var r = pkt.length; while (r >= 255){ seg.push(255); r -= 255; } seg.push(r);
+      var h = new Uint8Array(27 + seg.length + pkt.length), dv = new DataView(h.buffer);
+      h.set([0x4F, 0x67, 0x67, 0x53, 0, tipo], 0);
+      dv.setUint32(6, granulo % 4294967296, true); dv.setUint32(10, Math.floor(granulo / 4294967296), true);
+      dv.setUint32(14, serie, true); dv.setUint32(18, nPag++, true);
+      h[26] = seg.length; h.set(seg, 27); h.set(pkt, 27 + seg.length);
+      var crc = 0; for (var i = 0; i < h.length; i++) crc = ((crc << 8) ^ CRC[((crc >>> 24) ^ h[i]) & 0xFF]) >>> 0;
+      dv.setUint32(22, crc, true);
+      salida.push(h);
+    }
+    function muestras(pk){ // por el TOC del paquete opus, a 48 kHz
+      var t = pk[0], cfg = t >> 3, ms;
+      if (cfg < 12) ms = [10, 20, 40, 60][cfg % 4]; else if (cfg < 16) ms = [10, 20][cfg % 2]; else ms = [2.5, 5, 10, 20][cfg % 4];
+      var c = t & 3, n = c === 0 ? 1 : c < 3 ? 2 : (pk[1] & 0x3F);
+      return Math.round(ms * 48 * n);
+    }
+    pagina(head, 0, 2); pagina(tags, 0, 0);
+    var g = 0;
+    frames.forEach(function(f, i){ g += muestras(f); pagina(f, g, i === frames.length - 1 ? 4 : 0); });
+    return new Blob(salida, { type: 'audio/ogg' });
+  }
+
+  /** Deja el audio listo para WhatsApp: un webm se pasa a ogg; el resto va como está. cb(blob) o cb(null, error). */
+  function audioParaWA(blob, cb){
+    if (!/webm/.test(blob.type)){ cb(blob); return; }
+    blob.arrayBuffer().then(function(ab){ try { cb(webmAOgg(ab)); } catch (e) { cb(null, 'No se pudo preparar el audio (' + e.message + ').'); } }, function(){ cb(null, 'No se pudo leer el audio.'); });
   }
   // Grabar en una ventanita aparte: el marco del hub no tiene permiso de micrófono, pero una ventana que abre el hub sí (lo pide la primera vez).
   // Al tocar "Enviar" la ventanita se cierra y el audio sale directo; "Descartar" no manda nada.
@@ -869,7 +930,8 @@
       '<button id="ok" disabled>■ Parar y enviar</button><button id="no">Descartar</button></body></html>');
     d.close();
     var tipo = '';
-    try { ['audio/ogg;codecs=opus', 'audio/mp4;codecs=mp4a.40.2', 'audio/mp4'].some(function(t){ if (w.MediaRecorder && w.MediaRecorder.isTypeSupported(t)){ tipo = t; return true; } }); } catch (e) {}
+    // ogg directo (Firefox) o webm que se pasa a ogg (Chrome, Brave, Edge). El mp4 que graba Chrome lo rechaza WhatsApp al entregar.
+    try { ['audio/ogg;codecs=opus', 'audio/webm;codecs=opus', 'audio/mp4;codecs=mp4a.40.2'].some(function(t){ if (w.MediaRecorder && w.MediaRecorder.isTypeSupported(t)){ tipo = t; return true; } }); } catch (e) {}
     if (!tipo){ w.close(); audioSoloSubir(); $('audioT').textContent = 'Este navegador no graba en un formato que acepte WhatsApp (mp4 u ogg). Usá Chrome o Edge actualizados, o subí un audio.'; return; }
     var st = { rec: null, stream: null, chunks: [], t0: 0, reloj: null, vigila: null, mandar: false, fin: false };
     var btn = $('grabAudio');
@@ -893,7 +955,10 @@
         var blob = new Blob(st.chunks, { type: tipo.split(';')[0] }); // se copia acá antes de cerrar la ventanita
         if (!st.mandar || !blob.size){ cerrar(); dictInfo(''); return; }
         if (wa !== cur){ cerrar(); audioMostrar(blob); showErr('El audio quedó acá abajo: era para otro chat, mandalo desde el chat correcto.'); return; }
-        audioMandar(blob, wa, function(ok){ cerrar(); if (!ok) audioMostrar(blob); });
+        audioParaWA(blob, function(listo, error){
+          if (!listo){ cerrar(); showErr(error); return; }
+          audioMandar(listo, wa, function(ok){ cerrar(); if (!ok) audioMostrar(listo); });
+        });
       };
       st.rec.start(1000);
       st.t0 = Date.now();
@@ -921,7 +986,8 @@
     var ext = (f.name.split('.').pop() || '').toLowerCase();
     var t = f.type || ({ mp3: 'audio/mpeg', m4a: 'audio/mp4', ogg: 'audio/ogg', opus: 'audio/ogg', aac: 'audio/aac' })[ext] || '';
     if (ext === 'm4a' || t === 'audio/x-m4a') t = 'audio/mp4';
-    audioMostrar(new Blob([f], { type: t }), f.name);
+    if (ext === 'webm') t = 'audio/webm';
+    audioParaWA(new Blob([f], { type: t }), function(listo, error){ if (listo) audioMostrar(listo, f.name); else showErr(error); });
   });
   $('audioEnviar').onclick = function(){
     if (!AU.blob || !AU.wa) return;
