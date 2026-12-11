@@ -43,7 +43,7 @@
  *   humano  atendés vos desde el hub, el bot no contesta
  */
 
-const BOT_VERSION = '3.20.1'; // se ve abriendo la URL pública del bot en una ventana de incógnito
+const BOT_VERSION = '3.20.2'; // se ve abriendo la URL pública del bot en una ventana de incógnito
 const API_VERSION = 'v27.0'; // usá la misma versión que ya te funciona
 const TZ = 'America/Argentina/Buenos_Aires';
 const VENTANA_MS = 24 * 3600 * 1000;      // ventana de atención de WhatsApp
@@ -72,6 +72,9 @@ const TXT = {
   vtv_precio: 'La inspección pre-VTV a domicilio incluye revisión completa e informe del estado general 🚗\n\nSe revisan 21 puntos clave del vehículo* 💡\n\n💵 Costo: $30.000\n*No incluye diferencia de frenado en ruedas traseras',
   vtv_zona: '📍 ¿De qué zona sos?',
   vtv_auto: '¿Qué auto es y de qué año?',
+  // Anuncio con el mensaje armado de focos o pre-VTV en mensaje_inicial: lo que se pide después (sin el motor, que esos trabajos no necesitan)
+  pedir_auto_corto: 'Pasame qué auto es, de qué año y de qué zona sos.',
+  pedir_auto_anio: '¿Qué auto es y de qué año?',
   aviso_no: 'Dale, gracias por avisar. Si más adelante lo necesitás, escribí por acá.',
   audio_vacio: 'No se escuchó nada en el audio 🙂 ¿Me lo mandás de nuevo o me lo escribís?',
   frustracion: 'Perdón si me enredé 🙏 ¿Querés que te pase con Nico?',
@@ -734,7 +737,7 @@ function onInbound_(ctx, m, p) {
       return;
     }
     c.estado = 'ficha';
-    botText_(ctx, txt_('zonaOk') + (z.aviso ? '\n\n' + z.aviso : ''));
+    botText_(ctx, (sinMotor_(c.plantilla) ? txt_('pedir_auto_anio') : txt_('zonaOk')) + (z.aviso ? '\n\n' + z.aviso : ''));
     return;
   }
   if (c.estado === 'ficha') {
@@ -752,6 +755,12 @@ function onInbound_(ctx, m, p) {
   if (p.referral) {
     const info = infoAnuncio_(p.referral);
     const modo = info.modo;
+    const pa = plantillaAnuncio_(info.mensaje);
+    info.mensaje = pa.texto;
+    if (pa.plantilla) { // el anuncio ya le mandó el precio armado: no se repite después ni se pide el motor
+      c.plantilla = pa.plantilla;
+      c.datos = JSON.stringify({ servicio: pa.plantilla === 'vtv' ? 'inspección pre-VTV' : 'cambio de focos' });
+    }
     if (modo === 'zona') {
       c.estado = 'zona';
       botText_(ctx, (info.mensaje ? info.mensaje + '\n\n' : '') + txt_('zona'));
@@ -767,7 +776,7 @@ function onInbound_(ctx, m, p) {
     // Desde un anuncio el primer mensaje va sin botones: con "Hablar con Nico" a mano, el lead lo toca antes de dar el auto.
     // Si la fila del anuncio tiene mensaje_inicial (columna F), va primero: contesta el "quiero más información" antes de pedir datos.
     // con mensaje_inicial, el saludo lo trae ese texto: al pedido de datos se le saca el "Hola! Gracias por escribir..." para no saludar dos veces
-    const pedir = info.mensaje ? txt_('pedir_auto').replace(/^\s*hola[^.!?]*[.!?]+\s*(gracias por escribir[^.!?]*[.!?]+\s*)?/i, '') : txt_('pedir_auto');
+    const pedir = pa.plantilla ? txt_('pedir_auto_corto') : info.mensaje ? txt_('pedir_auto').replace(/^\s*hola[^.!?]*[.!?]+\s*(gracias por escribir[^.!?]*[.!?]+\s*)?/i, '') : txt_('pedir_auto');
     botText_(ctx, (info.mensaje ? info.mensaje.trim() + '\n\n' : '') + pedir);
     return;
   }
@@ -796,6 +805,21 @@ function onInbound_(ctx, m, p) {
 function modoAnuncio_(ref) {
   const info = infoAnuncio_(ref);
   return info.modo;
+}
+
+/**
+ * mensaje_inicial de un anuncio que es el mensaje armado de focos o pre-VTV: en la columna F se puede poner la clave (focos_precio, vtv_precio)
+ * o el texto mismo. Así el bot sabe que ya mandó el precio: no lo repite cuando la IA reconoce el trabajo y no pide el motor.
+ */
+function plantillaAnuncio_(mensaje) {
+  const t = String(mensaje || '').trim();
+  const ps = ['focos', 'vtv'];
+  for (let i = 0; i < ps.length; i++) {
+    const k = ps[i] + '_precio';
+    if (t === k) return { plantilla: ps[i], texto: txt_(k) };
+    if (t && norm_(t) === norm_(txt_(k))) return { plantilla: ps[i], texto: t };
+  }
+  return { plantilla: '', texto: t };
 }
 
 function infoAnuncio_(ref) {
@@ -1092,7 +1116,7 @@ function iaFicha_(ctx, modeloForzado) {
     resp = 'Dale, lo ve Nico directamente y te escribe.'; // ya se le preguntó: no se le repite que no cierra
   }
   // Freno de seguridad: la IA solo puede nombrar montos que estén escritos en la hoja Conocimiento. Cualquier otro, no se envía y se deriva.
-  const base = (conocimiento_() + ' ' + (cotizDe_(c).texto || '') + ' ' + (c.plantilla === 'vtv' ? txt_('vtv_precio') : '')).replace(/\s/g, ''); // el precio que ya le mandó el bot también vale
+  const base = (conocimiento_() + ' ' + (cotizDe_(c).texto || '') + ' ' + (sinMotor_(c.plantilla) ? txt_(c.plantilla + '_precio') : '')).replace(/\s/g, ''); // el precio que ya le mandó el bot también vale
   const montos = resp.match(/\$\s?[\d.,]+/g) || [];
   const montoRaro = montos.some(function (m) { return base.indexOf(m.replace(/\s/g, '').replace(/[.,]$/, '')) < 0; });
   if (montoRaro || (!montos.length && /\bpesos\b|\busd\b|d[oó]lares|\blucas\b/i.test(resp))) return { datos: d, listo: false, derivar: true, respuesta: '' };
