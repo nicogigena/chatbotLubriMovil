@@ -43,7 +43,7 @@
  *   humano  atendés vos desde el hub, el bot no contesta
  */
 
-const BOT_VERSION = '3.20.2'; // se ve abriendo la URL pública del bot en una ventana de incógnito
+const BOT_VERSION = '3.21.0'; // se ve abriendo la URL pública del bot en una ventana de incógnito
 const API_VERSION = 'v27.0'; // usá la misma versión que ya te funciona
 const TZ = 'America/Argentina/Buenos_Aires';
 const VENTANA_MS = 24 * 3600 * 1000;      // ventana de atención de WhatsApp
@@ -1617,11 +1617,11 @@ function botonViejo_(m, p) {
   return false;
 }
 
-function out_(ctx, tipo, texto, resp, autor) {
+function out_(ctx, tipo, texto, resp, autor, mediaId, adjunto) {
   const ts = Date.now();
   try { if (resp.ok) CacheService.getScriptCache().put('ultout_' + ctx.c.wa_id, JSON.stringify({ a: autor, t: String(texto || '').slice(-300) }), 21600); } catch (x) {}
   try { if (resp.ok && /domicilio/i.test(String(texto || ''))) CacheService.getScriptCache().put('dom_' + ctx.c.wa_id, String(Number(ctx.c.sesion_ts) || 0), 21600); } catch (x) {}
-  logMsg_({ ts: ts, wa_id: ctx.c.wa_id, dir: 'out', autor: autor, tipo: tipo, texto: texto, msg_id: resp.id, estado: resp.ok ? 'sent' : 'failed' });
+  logMsg_({ ts: ts, wa_id: ctx.c.wa_id, dir: 'out', autor: autor, tipo: tipo, texto: texto, msg_id: resp.id, estado: resp.ok ? 'sent' : 'failed', media_id: mediaId || '', adjunto: adjunto || '' });
   if (!resp.ok) {
     logError_(ctx.c.wa_id, 'envío (' + tipo + ')', resp.code, resp.error);
     if (resp.code !== 401) alerta_('envio', 'No se pudo enviar un mensaje de WhatsApp', 'Cliente +' + ctx.c.wa_id + '\nError ' + (resp.code || '') + ': ' + short_(resp.error, 300), 3600);
@@ -2374,6 +2374,64 @@ function transcribirBytes_(wa, bytes, mimeOrig, rol) {
   } catch (err) {
     console.error('Transcripción: ' + err);
     return { ok: false, error: String(err) };
+  }
+}
+
+/* ---------- Audios de Nico desde el hub ---------- */
+
+// Formatos de audio que acepta WhatsApp. El ogg (opus) llega como nota de voz; el resto, como archivo de audio que se reproduce igual.
+const AUDIO_WA = { 'audio/ogg': 'ogg', 'audio/opus': 'ogg', 'audio/mp4': 'm4a', 'audio/x-m4a': 'm4a', 'audio/m4a': 'm4a', 'audio/mpeg': 'mp3', 'audio/mp3': 'mp3', 'audio/aac': 'aac', 'audio/amr': 'amr' };
+
+/** Sube un archivo a WhatsApp y devuelve su id (sirve 30 días, y el hub lo reproduce con hubMedia). */
+function subirMediaWA_(bytes, mime, nombre) {
+  const res = UrlFetchApp.fetch('https://graph.facebook.com/' + API_VERSION + '/' + prop_('PHONE_ID') + '/media', {
+    method: 'post', headers: { Authorization: 'Bearer ' + prop_('WA_TOKEN') }, muteHttpExceptions: true,
+    payload: { messaging_product: 'whatsapp', type: mime, file: Utilities.newBlob(bytes, mime, nombre) }
+  });
+  let j = {};
+  try { j = JSON.parse(res.getContentText()); } catch (e) {}
+  if (res.getResponseCode() >= 300 || !j.id) return { ok: false, error: (j.error && j.error.message) || ('HTTP ' + res.getResponseCode()) };
+  return { ok: true, id: String(j.id) };
+}
+
+/**
+ * Hub: manda un audio tuyo (grabado en el hub o subido). Solo con la ventana de 24 h abierta, igual que un texto.
+ * Queda en Mensajes con su media_id para escucharlo en el hub, y una copia en Drive.
+ */
+function hubSendAudio(wa, b64, mime) {
+  assertOwner_();
+  mime = String(mime || '').split(';')[0].trim().toLowerCase();
+  if (!AUDIO_WA[mime]) return { ok: false, error: 'WhatsApp no acepta audios en ese formato (' + (mime || 'desconocido') + '). Grabá desde Chrome o Edge actualizados, o subí un mp3 o m4a.' };
+  let bytes;
+  try { bytes = Utilities.base64Decode(String(b64 || '')); } catch (e) { return { ok: false, error: 'El audio llegó dañado.' }; }
+  if (!bytes.length) return { ok: false, error: 'El audio está vacío.' };
+  if (bytes.length > 15 * 1024 * 1024) return { ok: false, error: 'El audio es muy pesado (WhatsApp acepta hasta 16 MB).' };
+  if (mime === 'audio/opus') mime = 'audio/ogg';
+  const subida = subirMediaWA_(bytes, mime, 'audio.' + AUDIO_WA[mime]); // antes del candado: puede tardar
+  if (!subida.ok) return { ok: false, error: 'WhatsApp no aceptó el audio: ' + subida.error };
+  let adj = ''; // copia en Drive, para escucharlo en el hub cuando Meta ya lo borró (30 días)
+  if (String(prop_('ADJ_GUARDAR') || 'si').toLowerCase() !== 'no') {
+    try { adj = carpetaAdjuntos_().createFile(Utilities.newBlob(bytes, mime, Utilities.formatDate(new Date(), TZ, 'yyyy-MM-dd_HHmm') + '_' + wa + '_audio_nico.' + AUDIO_WA[mime])).getId(); }
+    catch (e) { logError_(wa, 'adjunto', 'error', 'No se pudo copiar a Drive: ' + short_(String(e), 250)); }
+  }
+  const lock = LockService.getScriptLock();
+  lock.waitLock(15000);
+  try {
+    const f = chatRow_(wa);
+    if (!f) return { ok: false, error: 'No encontré ese chat.' };
+    const c = readChat_(f.sh, f.row);
+    if (Date.now() - (Number(c.ultimo_in_ts) || 0) > VENTANA_MS) {
+      return { ok: false, error: 'Pasaron más de 24 h desde el último mensaje del cliente. WhatsApp solo deja escribir con la plantilla: mandale el aviso desde el hub.' };
+    }
+    const ctx = { c: c, row: f.row, sh: f.sh };
+    const r = api_({ messaging_product: 'whatsapp', to: c.wa_id, type: 'audio', audio: { id: subida.id } });
+    out_(ctx, 'audio', '🎤 Audio de Nico', r, 'nico', subida.id, adj);
+    if (r.ok && c.estado !== 'humano') c.estado = 'humano';
+    saveChat_(ctx);
+    bump_();
+    return { ok: r.ok, id: r.id || '', error: r.ok ? '' : 'WhatsApp rechazó el audio: ' + r.error };
+  } finally {
+    lock.releaseLock();
   }
 }
 

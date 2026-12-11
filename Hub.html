@@ -118,6 +118,9 @@
   #sugerido{display:none;background:#eef6ff;border:1px solid #b9d4f5;color:#1f4f8f;border-radius:8px;padding:6px 10px;font-size:12.5px;margin-bottom:7px}
   #sugerido button,#progList button{background:none;border:0;color:var(--red);text-decoration:underline;cursor:pointer;padding:0;font:inherit;font-size:12.5px}
   #dictInfo{display:none;color:var(--muted);font-size:12.5px;margin-bottom:6px}
+  #audiobox{display:none;border:1px solid var(--line);border-radius:10px;padding:8px 10px;margin-bottom:6px;background:#fff}
+  #audiobox .t{font-size:12.5px;color:var(--muted);margin-bottom:4px}
+  #audiobox audio{width:100%;max-width:420px;display:block;margin-bottom:6px}
   #progbox{display:none;background:#fff;border:1px solid #c9d0d4;border-radius:12px;padding:10px 12px;font-size:13.5px;margin-bottom:8px}
   #progbox .t{font-weight:700;margin-bottom:6px}
   #progbox .d{color:var(--muted);font-size:12.5px;line-height:1.4;margin-top:6px}
@@ -214,6 +217,11 @@
         <div id="composer">
           <div id="sugerido">Texto pulido por la IA: revisalo antes de enviar. <button type="button" id="deshacer">Volver a lo que escribí</button></div>
           <div id="dictInfo"></div>
+          <div id="audiobox">
+            <div class="t" id="audioT">Audio para mandar</div>
+            <audio id="audioPrev" controls></audio>
+            <div class="fila"><button class="btn primary" id="audioEnviar" type="button">Enviar audio</button> <button class="btn" id="audioX" type="button">Descartar</button> <button class="btn" id="audioSubir" type="button">Subir un archivo</button></div>
+          </div>
           <div id="progbox">
             <div class="t">Programar el mensaje que escribiste</div>
             <div class="fila"><input type="datetime-local" id="progCuando"> <button class="btn primary" id="progOk" type="button">Programar</button> <button class="btn" id="progX" type="button">Cerrar</button></div>
@@ -225,9 +233,11 @@
             <textarea id="txt" rows="1" placeholder="Escribí o dictá un mensaje"></textarea>
             <button class="btn icono" id="pulir" type="button" title="Pulir con la IA (no envía nada)">✨</button>
             <button class="btn icono" id="prog" type="button" title="Programar para más tarde">⏰</button>
+            <button class="btn icono" id="grabAudio" type="button" title="Grabar un audio para mandarle (o subir uno)">🎙️</button>
             <button class="btn primary" id="send">Enviar</button>
           </div>
           <input type="file" id="archivoAudio" accept="audio/*" style="display:none">
+          <input type="file" id="archivoEnviar" accept="audio/mpeg,audio/mp4,audio/x-m4a,audio/ogg,audio/aac,.mp3,.m4a,.ogg,.opus,.aac" style="display:none">
         </div>
       </div>
     </div>
@@ -793,6 +803,76 @@
     });
   };
   $('archivoAudio').addEventListener('change', function(){ var f = this.files && this.files[0]; this.value = ''; if (f) transcribirBlob(f); });
+
+  /* ---------- audio para mandar: grabar, escuchar y enviar (o subir un archivo) ---------- */
+  // WhatsApp acepta ogg (opus), mp4/m4a (AAC), mp3, aac y amr. Chrome y Edge graban mp4; Firefox, ogg. El webm no lo acepta.
+  var AU = { rec: null, chunks: [], blob: null, wa: null, reloj: null, url: '' };
+  function mimeEnvio(){
+    var ops = ['audio/ogg;codecs=opus', 'audio/mp4;codecs=mp4a.40.2', 'audio/mp4'];
+    for (var i = 0; i < ops.length; i++){ try { if (window.MediaRecorder && MediaRecorder.isTypeSupported(ops[i])) return ops[i]; } catch (e) {} }
+    return '';
+  }
+  function audioCerrar(){
+    if (AU.url){ try { URL.revokeObjectURL(AU.url); } catch (e) {} AU.url = ''; }
+    AU.blob = null; AU.wa = null; $('audioPrev').removeAttribute('src'); $('audiobox').style.display = 'none';
+    $('audioEnviar').disabled = false; $('audioEnviar').textContent = 'Enviar audio';
+  }
+  function audioMostrar(blob, nombre){
+    if (AU.url){ try { URL.revokeObjectURL(AU.url); } catch (e) {} }
+    AU.blob = blob; AU.wa = cur; AU.url = URL.createObjectURL(blob);
+    $('audioPrev').src = AU.url;
+    $('audioT').textContent = nombre ? 'Audio para mandar: ' + nombre : 'Escuchalo antes de mandarlo:';
+    $('audiobox').style.display = 'block';
+  }
+  $('grabAudio').onclick = function(){
+    var btn = $('grabAudio');
+    if (AU.rec && AU.rec.state === 'recording'){ AU.rec.stop(); return; }
+    if (!cur){ return; }
+    var c = chatInfo(); if (c && !(c.ventana_ms > 0)){ showErr('Pasaron más de 24 h desde su último mensaje: WhatsApp no deja mandar audios hasta que responda el aviso.'); return; }
+    showErr('');
+    var tipo = mimeEnvio();
+    if (!tipo || !navigator.mediaDevices){ $('audiobox').style.display = 'block'; $('audioT').textContent = 'Este navegador no graba en un formato que acepte WhatsApp. Subí un audio (mp3, m4a u ogg).'; return; }
+    navigator.mediaDevices.getUserMedia({ audio: true }).then(function(stream){
+      AU.rec = new MediaRecorder(stream, { mimeType: tipo });
+      AU.chunks = [];
+      AU.rec.ondataavailable = function(e){ if (e.data && e.data.size) AU.chunks.push(e.data); };
+      AU.rec.onstop = function(){
+        clearTimeout(AU.reloj);
+        stream.getTracks().forEach(function(t){ t.stop(); });
+        btn.className = 'btn icono'; btn.textContent = '🎙️'; dictInfo('');
+        var blob = new Blob(AU.chunks, { type: tipo.split(';')[0] });
+        if (blob.size) audioMostrar(blob);
+      };
+      btn.className = 'btn icono grabando'; btn.textContent = '■ Parar';
+      dictInfo('Grabando el audio… tocá Parar al terminar (máximo 5 minutos).');
+      AU.rec.start();
+      AU.reloj = setTimeout(function(){ if (AU.rec && AU.rec.state === 'recording') AU.rec.stop(); }, 300000);
+    }).catch(function(){ showErr('El micrófono no está disponible acá. Podés subir un audio con "Subir un archivo".'); $('audiobox').style.display = 'block'; $('audioT').textContent = 'Subí un audio (mp3, m4a u ogg).'; });
+  };
+  $('audioX').onclick = audioCerrar;
+  $('audioSubir').onclick = function(){ $('archivoEnviar').click(); };
+  $('archivoEnviar').addEventListener('change', function(){
+    var f = this.files && this.files[0]; this.value = ''; if (!f) return;
+    var ext = (f.name.split('.').pop() || '').toLowerCase();
+    var t = f.type || ({ mp3: 'audio/mpeg', m4a: 'audio/mp4', ogg: 'audio/ogg', opus: 'audio/ogg', aac: 'audio/aac' })[ext] || '';
+    if (ext === 'm4a' || t === 'audio/x-m4a') t = 'audio/mp4';
+    audioMostrar(new Blob([f], { type: t }), f.name);
+  });
+  $('audioEnviar').onclick = function(){
+    if (!AU.blob || !AU.wa) return;
+    if (AU.wa !== cur){ showErr('Este audio era para otro chat. Descartalo o volvé a ese chat.'); return; }
+    var b = $('audioEnviar'); b.disabled = true; b.textContent = 'Enviando…'; showErr('');
+    var fr = new FileReader();
+    fr.onload = function(){
+      var b64 = String(fr.result).split(',')[1] || '', wa = AU.wa;
+      run().withSuccessHandler(function(r){
+        if (!r || !r.ok){ b.disabled = false; b.textContent = 'Enviar audio'; showErr((r && r.error) || 'No se pudo mandar el audio.'); return; }
+        audioCerrar(); if (wa === cur) refresh();
+      }).withFailureHandler(function(e){ b.disabled = false; b.textContent = 'Enviar audio'; showErr('No se pudo mandar el audio: ' + ((e && e.message) || 'revisá la conexión') + '.'); })
+        .hubSendAudio(wa, b64, AU.blob.type);
+    };
+    fr.readAsDataURL(AU.blob);
+  };
 
   /* ---------- pulir con la IA ---------- */
   var borradorOriginal = '';
