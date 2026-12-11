@@ -809,7 +809,7 @@
   // Apps Script muestra el hub dentro de un marco de Google que no le da permiso al micrófono: casi siempre falla al instante.
   // En ese caso el botón abre directo el selector de archivos (grabás con la Grabadora de sonido de Windows, que guarda m4a).
   var AU = { rec: null, chunks: [], blob: null, wa: null, reloj: null, url: '', micNo: false };
-  var AUDIO_AYUDA = 'Google no deja usar el micrófono dentro del hub. Grabalo con la Grabadora de sonido de Windows (o la del celular) y subilo acá: el m4a que guarda sirve.';
+  var AUDIO_AYUDA = 'Subí un audio (mp3, m4a u ogg). La Grabadora de sonido de Windows guarda m4a, que sirve.';
   function audioSoloSubir(){
     $('audioPrev').style.display = 'none';
     $('audioEnviar').style.display = 'none';
@@ -833,31 +833,86 @@
     $('audioT').textContent = nombre ? 'Audio para mandar: ' + nombre : 'Escuchalo antes de mandarlo:';
     $('audiobox').style.display = 'block';
   }
+  // Grabar en una ventanita aparte: el marco del hub no tiene permiso de micrófono, pero una ventana que abre el hub sí (lo pide la primera vez).
+  // Al tocar "Enviar" la ventanita se cierra y el audio sale directo; "Descartar" no manda nada.
+  function audioMandar(blob, wa, alTerminar){
+    dictInfo('Enviando el audio…');
+    var fr = new FileReader();
+    fr.onload = function(){
+      var b64 = String(fr.result).split(',')[1] || '';
+      run().withSuccessHandler(function(r){
+        dictInfo('');
+        if (!r || !r.ok){ showErr((r && r.error) || 'No se pudo mandar el audio.'); if (alTerminar) alTerminar(false); return; }
+        if (alTerminar) alTerminar(true);
+        if (wa === cur) refresh();
+      }).withFailureHandler(function(e){ dictInfo(''); showErr('No se pudo mandar el audio: ' + ((e && e.message) || 'revisá la conexión') + '.'); if (alTerminar) alTerminar(false); })
+        .hubSendAudio(wa, b64, blob.type);
+    };
+    fr.readAsDataURL(blob);
+  }
   $('grabAudio').onclick = function(){
-    var btn = $('grabAudio');
-    if (AU.rec && AU.rec.state === 'recording'){ AU.rec.stop(); return; }
-    if (!cur){ return; }
+    if (!cur) return;
     var c = chatInfo(); if (c && !(c.ventana_ms > 0)){ showErr('Pasaron más de 24 h desde su último mensaje: WhatsApp no deja mandar audios hasta que responda el aviso.'); return; }
     showErr('');
-    var tipo = mimeEnvio();
-    if (AU.micNo){ audioSoloSubir(); $('archivoEnviar').click(); return; }
-    if (!tipo || !navigator.mediaDevices){ AU.micNo = true; audioSoloSubir(); $('archivoEnviar').click(); return; }
-    navigator.mediaDevices.getUserMedia({ audio: true }).then(function(stream){
-      AU.rec = new MediaRecorder(stream, { mimeType: tipo });
-      AU.chunks = [];
-      AU.rec.ondataavailable = function(e){ if (e.data && e.data.size) AU.chunks.push(e.data); };
-      AU.rec.onstop = function(){
-        clearTimeout(AU.reloj);
-        stream.getTracks().forEach(function(t){ t.stop(); });
-        btn.className = 'btn icono'; btn.textContent = '🎙️'; dictInfo('');
-        var blob = new Blob(AU.chunks, { type: tipo.split(';')[0] });
-        if (blob.size) audioMostrar(blob);
+    var wa = cur, nombre = (c && (c.nombre || ('+' + c.wa_id))) || '';
+    var w = null;
+    try { w = window.open('', 'grabar_audio_lubri', 'width=380,height=260'); } catch (e) {}
+    if (!w){ audioSoloSubir(); $('audioT').textContent = 'El navegador bloqueó la ventanita para grabar. Permití las ventanas emergentes de este sitio y tocá 🎙️ de nuevo, o subí un audio.'; return; }
+    var d = w.document;
+    d.open();
+    d.write('<!doctype html><html><head><meta charset="utf-8"><title>Audio para ' + String(nombre).replace(/[<>&"]/g, '') + '</title>' +
+      '<style>body{font-family:system-ui,Segoe UI,Arial,sans-serif;margin:0;padding:18px;background:#f4f6f8;color:#1f2933;text-align:center}' +
+      '#t{font-size:15px;margin:6px 0 4px}#r{font-size:34px;font-variant-numeric:tabular-nums;margin:6px 0 14px}#r.on{color:#d92d20}' +
+      'button{font-size:15px;padding:10px 16px;border-radius:10px;border:1px solid #cbd2d9;background:#fff;cursor:pointer;margin:0 4px}' +
+      '#ok{background:#d92d20;border-color:#d92d20;color:#fff}button:disabled{opacity:.5;cursor:default}</style></head><body>' +
+      '<div id="t">Pidiendo el micrófono…</div><div id="r">0:00</div>' +
+      '<button id="ok" disabled>■ Parar y enviar</button><button id="no">Descartar</button></body></html>');
+    d.close();
+    var tipo = '';
+    try { ['audio/ogg;codecs=opus', 'audio/mp4;codecs=mp4a.40.2', 'audio/mp4'].some(function(t){ if (w.MediaRecorder && w.MediaRecorder.isTypeSupported(t)){ tipo = t; return true; } }); } catch (e) {}
+    if (!tipo){ w.close(); audioSoloSubir(); $('audioT').textContent = 'Este navegador no graba en un formato que acepte WhatsApp (mp4 u ogg). Usá Chrome o Edge actualizados, o subí un audio.'; return; }
+    var st = { rec: null, stream: null, chunks: [], t0: 0, reloj: null, vigila: null, mandar: false, fin: false };
+    var btn = $('grabAudio');
+    var limpiar = function(){
+      clearInterval(st.reloj); clearInterval(st.vigila);
+      if (st.stream) st.stream.getTracks().forEach(function(t){ t.stop(); });
+      btn.className = 'btn icono'; btn.textContent = '🎙️';
+    };
+    var cerrar = function(){ try { if (!w.closed) w.close(); } catch (e) {} };
+    d.getElementById('no').onclick = function(){ st.mandar = false; st.fin = true; if (st.rec && st.rec.state === 'recording') st.rec.stop(); else { limpiar(); cerrar(); dictInfo(''); } };
+    d.getElementById('ok').onclick = function(){ st.mandar = true; st.fin = true; d.getElementById('ok').disabled = true; d.getElementById('t').textContent = 'Enviando…'; if (st.rec && st.rec.state === 'recording') st.rec.stop(); };
+    // si cerrás la ventanita con la X, no se manda nada
+    st.vigila = setInterval(function(){ if (w.closed && !st.fin){ st.fin = true; st.mandar = false; if (st.rec && st.rec.state === 'recording') st.rec.stop(); else limpiar(); dictInfo(''); } }, 500);
+    w.navigator.mediaDevices.getUserMedia({ audio: true }).then(function(stream){
+      st.stream = stream;
+      if (st.fin){ limpiar(); return; }
+      st.rec = new w.MediaRecorder(stream, { mimeType: tipo });
+      st.rec.ondataavailable = function(e){ if (e.data && e.data.size) st.chunks.push(e.data); };
+      st.rec.onstop = function(){
+        limpiar();
+        var blob = new Blob(st.chunks, { type: tipo.split(';')[0] }); // se copia acá antes de cerrar la ventanita
+        if (!st.mandar || !blob.size){ cerrar(); dictInfo(''); return; }
+        if (wa !== cur){ cerrar(); audioMostrar(blob); showErr('El audio quedó acá abajo: era para otro chat, mandalo desde el chat correcto.'); return; }
+        audioMandar(blob, wa, function(ok){ cerrar(); if (!ok) audioMostrar(blob); });
       };
-      btn.className = 'btn icono grabando'; btn.textContent = '■ Parar';
-      dictInfo('Grabando el audio… tocá Parar al terminar (máximo 5 minutos).');
-      AU.rec.start();
-      AU.reloj = setTimeout(function(){ if (AU.rec && AU.rec.state === 'recording') AU.rec.stop(); }, 300000);
-    }).catch(function(e){ AU.micNo = true; audioSoloSubir(); if (e && e.name && e.name !== 'NotAllowedError') $('audioT').textContent = AUDIO_AYUDA + ' (' + e.name + ')'; });
+      st.rec.start(1000);
+      st.t0 = Date.now();
+      d.getElementById('t').textContent = 'Grabando el audio para ' + nombre;
+      d.getElementById('r').className = 'on';
+      d.getElementById('ok').disabled = false;
+      btn.className = 'btn icono grabando'; btn.textContent = '● Grabando';
+      dictInfo('Grabando en la ventanita… tocá "Parar y enviar" ahí (máximo 5 minutos).');
+      st.reloj = setInterval(function(){
+        var sg = Math.floor((Date.now() - st.t0) / 1000);
+        try { d.getElementById('r').textContent = Math.floor(sg / 60) + ':' + ('0' + sg % 60).slice(-2); } catch (e) {}
+        if (sg >= 300 && st.rec.state === 'recording'){ st.mandar = false; st.fin = true; st.rec.stop(); audioMostrarAviso(); }
+      }, 250);
+    }).catch(function(e){
+      limpiar(); cerrar();
+      audioSoloSubir();
+      $('audioT').textContent = (e && e.name === 'NotAllowedError' ? 'No se dio permiso al micrófono en la ventanita. Volvé a tocar 🎙️ y elegí Permitir, o subí un audio.' : 'No se pudo usar el micrófono (' + ((e && e.name) || 'error') + '). Podés subir un audio.');
+    });
+    function audioMostrarAviso(){ showErr('Llegaste a 5 minutos: el audio no se mandó. Grabalo más corto.'); }
   };
   $('audioX').onclick = audioCerrar;
   $('audioSubir').onclick = function(){ $('archivoEnviar').click(); };
