@@ -43,7 +43,7 @@
  *   humano  atendés vos desde el hub, el bot no contesta
  */
 
-const BOT_VERSION = '3.22.2'; // se ve abriendo la URL pública del bot en una ventana de incógnito
+const BOT_VERSION = '3.22.3'; // se ve abriendo la URL pública del bot en una ventana de incógnito
 const API_VERSION = 'v27.0'; // usá la misma versión que ya te funciona
 const TZ = 'America/Argentina/Buenos_Aires';
 const VENTANA_MS = 24 * 3600 * 1000;      // ventana de atención de WhatsApp
@@ -1268,6 +1268,18 @@ function enviarConBotones_(ctx, partes) {
 }
 
 /** ¿Ya salió el precio en esta charla? (el mensaje del precio ya trae lo del domicilio: no se repite al cerrar) */
+/**
+ * Cierre sin precio automático: si la IA dice solo "Nico te escribe para coordinar", el cliente cree que falta algo y pregunta el precio.
+ * Se le aclara que Nico le pasa el presupuesto. Si ya habla de presupuesto o precio, queda como está.
+ */
+function cierreConPresupuesto_(t) {
+  t = String(t || '');
+  if (!t || /presupuesto|precio|cotiz/i.test(t)) return t;
+  const n = t.replace(/\bpara coordinar\b/i, 'para pasarte el presupuesto y coordinar');
+  if (n !== t) return n;
+  return t.replace(/\bNico te (escribe|contacta|va a escribir)\b/i, function (m) { return m + ' con el presupuesto'; });
+}
+
 /** ¿En esta charla ya se le dijo que es a domicilio (el bot, vos o la respuesta que sale ahora)? Para no repetir el texto domicilio. */
 function yaHabloDomicilio_(c, textoAhora) {
   if (/domicilio/i.test(String(textoAhora || ''))) return true;
@@ -1383,6 +1395,7 @@ function fichaStep_(ctx, p) {
   const salen = [(r.listo || r.derivar) && r.respuesta ? r.respuesta : txt_('gracias')];
   if (cotF) partesCotizacion_(ctx, cotF).forEach(function (x) { salen.push(x); });
   const sem = String(r.datos.semaforo || '').toLowerCase();
+  if (!cotF && !cotizoEnCharla_(c) && !r.derivar && sem !== 'rojo') salen[0] = cierreConPresupuesto_(salen[0]);
   if (r.datos.insumos && sem !== 'rojo' && !cotizoEnCharla_(c) && !yaHabloDomicilio_(c, salen[0])) salen.push(txt_('domicilio')); // al cerrar un trabajo con insumos: el plus del domicilio (si ya salió el precio, ya lo dijo)
   botText_(ctx, salen.join('||')); // los cortos salen juntos en un solo mensaje
   notify_(ctx, r.derivar ? 'La IA te deriva este chat' : 'Ficha recibida' + (sem === 'rojo' ? ' (ROJO)' : sem === 'amarillo' ? ' (amarillo)' : ''), p);
