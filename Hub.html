@@ -138,6 +138,10 @@
   .pill.et.e0{background:#e6f0ff;color:#1f5fbf} .pill.et.e1{background:#e2f4e8;color:#17703a} .pill.et.e2{background:#ececec;color:#444} .pill.et.e3{background:#ffe3e1;color:#a3221c}
   #etiq{flex:none;border:1px solid #c9d0d4;background:#fff;border-radius:9px;padding:6px 6px;font-size:13px;max-width:150px}
   #responder{display:none}
+  #cbtns{display:flex;align-items:center;gap:10px;flex:none}
+  #fichabar{background:#fff8e1;border-bottom:1px solid var(--line);padding:7px 14px;font-size:13px;line-height:1.35;cursor:pointer}
+  #quick{scrollbar-width:none}
+  #quick::-webkit-scrollbar{display:none}
   .antes{display:block;margin:4px auto 10px;border:1px solid #c9d0d4;background:#fff;border-radius:999px;padding:5px 12px;font-size:12.5px;cursor:pointer;color:var(--ink)}
   .principio{text-align:center;color:var(--muted);font-size:12px;margin:4px 0 10px}
   #metfondo{display:none;position:fixed;inset:0;background:rgba(0,0,0,.45);z-index:50;align-items:center;justify-content:center;padding:14px}
@@ -163,6 +167,22 @@
     #msgs{padding:12px 10px 8px}
     .bub{max-width:88%}
     #placeholder{display:none}
+    /* encabezado: nombre arriba, botones en una fila que se desliza de costado */
+    #chead{flex-wrap:wrap;padding:8px 10px;gap:4px 8px}
+    #chead .info{flex:1 1 0}
+    #cbtns{flex:1 1 100%;gap:6px;overflow-x:auto;scrollbar-width:none;padding-bottom:2px}
+    #cbtns::-webkit-scrollbar{display:none}
+    #cbtns .btn,#etiq{padding:6px 10px;font-size:13px}
+    /* la ficha en dos líneas: tocándola se abre entera */
+    #fichabar{padding:6px 10px;font-size:12.5px;line-height:1.35;display:-webkit-box;-webkit-box-orient:vertical;-webkit-line-clamp:2;overflow:hidden;max-height:calc(2.7em + 12px)}
+    #fichabar.abierta{-webkit-line-clamp:unset;display:block;max-height:40vh;overflow-y:auto}
+    /* caja de texto a lo ancho y los botones abajo */
+    #comp{padding:6px 8px 8px}
+    #pane .inrow{flex-wrap:wrap;gap:6px}
+    #txt{flex:1 1 100%;order:0;font-size:16px}
+    #comp .inrow > .btn{order:1}
+    #send{margin-left:auto;flex:1 1 auto;max-width:160px}
+    #aMsg{font-size:16px}
   }
 </style>
 </head>
@@ -191,13 +211,15 @@
       <div id="chead">
         <button class="iconbtn" id="back" style="color:var(--ink)">&#x2190;</button>
         <div class="info"><div class="n" id="cn"></div><div class="s" id="cs"></div></div>
+        <div id="cbtns">
         <button class="btn" id="resumir" title="Resumen del chat (no se guarda)">Resumir</button>
         <select id="etiq" title="Etiqueta del chat"></select>
         <button class="btn" id="responder" title="El chat vuelve al bot y el bot contesta ya lo último que escribió el cliente">Que responda el bot</button>
         <button class="btn" id="toggle"></button>
         <a class="btn" id="wa" href="#">WhatsApp</a>
+        </div>
       </div>
-      <div id="fichabar" style="display:none;background:#fff8e1;border-bottom:1px solid var(--line);padding:7px 14px;font-size:13px;line-height:1.35"></div>
+      <div id="fichabar" style="display:none" title="Tocá para ver la ficha completa"></div>
       <div id="resbox"><button class="x" id="resx" title="Cerrar">✕</button><div class="h" id="resh"></div><div id="rest"></div></div>
       <div id="msgwrap"><div id="msgs"></div><div id="diaflot"></div></div>
       <div id="comp">
@@ -338,7 +360,7 @@
     $('cn').textContent = title(c);
     var win = c.ventana_ms > 0 ? ('Ventana abierta, quedan ' + Math.max(1, Math.round(c.ventana_ms / 3600000)) + ' h') : 'Ventana cerrada';
     $('cs').textContent = '+' + c.wa_id + ' · ' + estadoLabel(c.estado).toLowerCase() + ' · ' + win + (c.zona ? ' · zona: ' + c.zona : '') + (c.origen ? ' · ' + c.origen : '');
-    var fb = $('fichabar'); fb.textContent = c.ficha ? 'Ficha: ' + c.ficha : ''; fb.style.display = c.ficha ? 'block' : 'none';
+    var fb = $('fichabar'); fb.textContent = c.ficha ? 'Ficha: ' + c.ficha : ''; fb.style.display = c.ficha ? '' : 'none'; fb.classList.remove('abierta');
     var t = $('toggle');
     if (c.estado === 'humano'){ t.textContent = 'Devolver al bot'; t.className = 'btn'; }
     else { t.textContent = 'Tomar el chat'; t.className = 'btn primary'; }
@@ -721,6 +743,7 @@
   function autosize(){ var t = $('txt'); t.style.height = 'auto'; t.style.height = Math.min(140, t.scrollHeight) + 'px'; }
 
   $('send').onclick = send;
+  $('fichabar').onclick = function(){ this.classList.toggle('abierta'); };
   $('txt').addEventListener('keydown', function(e){ if (e.key === 'Enter' && !e.shiftKey){ e.preventDefault(); send(); } });
   $('txt').addEventListener('input', autosize);
   $('back').onclick = function(){ $('app').className = ''; cur = null; $('pane').style.display = 'none'; $('placeholder').style.display = ''; renderChats(chats); };
