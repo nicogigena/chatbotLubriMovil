@@ -118,6 +118,9 @@
   #sugerido{display:none;background:#eef6ff;border:1px solid #b9d4f5;color:#1f4f8f;border-radius:8px;padding:6px 10px;font-size:12.5px;margin-bottom:7px}
   #sugerido button,#progList button{background:none;border:0;color:var(--red);text-decoration:underline;cursor:pointer;padding:0;font:inherit;font-size:12.5px}
   #dictInfo{display:none;color:var(--muted);font-size:12.5px;margin-bottom:6px}
+  #docbox{display:none;border:1px solid var(--line);border-radius:10px;padding:8px 10px;margin-bottom:6px;background:#fff}
+  #docbox .t{font-weight:600;font-size:13.5px;margin-bottom:2px;overflow-wrap:anywhere}
+  #docbox .d{font-size:12px;color:var(--muted);margin-bottom:6px}
   #audiobox{display:none;border:1px solid var(--line);border-radius:10px;padding:8px 10px;margin-bottom:6px;background:#fff}
   #audiobox .t{font-size:12.5px;color:var(--muted);margin-bottom:4px}
   #audiobox audio{width:100%;max-width:420px;display:block;margin-bottom:6px}
@@ -174,7 +177,7 @@
     #cbtns::-webkit-scrollbar{display:none}
     #cbtns .btn,#etiq{padding:6px 10px;font-size:13px}
     /* la ficha en dos líneas: tocándola se abre entera */
-    #fichabar{padding:6px 10px;font-size:12.5px;line-height:1.35;display:-webkit-box;-webkit-box-orient:vertical;-webkit-line-clamp:2;overflow:hidden;max-height:calc(2.7em + 12px)}
+    #fichabar{padding:6px 10px 0;border-bottom:6px solid #fff8e1;box-shadow:0 1px 0 var(--line);font-size:12.5px;line-height:1.35;display:-webkit-box;-webkit-box-orient:vertical;-webkit-line-clamp:2;overflow:hidden}
     #fichabar.abierta{-webkit-line-clamp:unset;display:block;max-height:40vh;overflow-y:auto}
     /* caja de texto a lo ancho y los botones abajo */
     #comp{padding:6px 8px 8px}
@@ -239,6 +242,11 @@
         <div id="composer">
           <div id="sugerido">Texto pulido por la IA: revisalo antes de enviar. <button type="button" id="deshacer">Volver a lo que escribí</button></div>
           <div id="dictInfo"></div>
+          <div id="docbox">
+            <div class="t" id="docT"></div>
+            <div class="d">Lo que escribas en la caja de texto va como mensaje del PDF.</div>
+            <div class="fila"><button class="btn primary" id="docEnviar" type="button">Enviar PDF</button> <button class="btn" id="docX" type="button">Cancelar</button> <button class="btn" id="docOtro" type="button">Elegir otro</button></div>
+          </div>
           <div id="audiobox">
             <div class="t" id="audioT">Audio para mandar</div>
             <audio id="audioPrev" controls></audio>
@@ -256,9 +264,11 @@
             <button class="btn icono" id="pulir" type="button" title="Pulir con la IA (no envía nada)">✨</button>
             <button class="btn icono" id="prog" type="button" title="Programar para más tarde">⏰</button>
             <button class="btn icono" id="grabAudio" type="button" title="Grabar un audio para mandarle (o subir uno)">🎙️</button>
+            <button class="btn icono" id="adjPdf" type="button" title="Mandar un PDF">📎</button>
             <button class="btn primary" id="send">Enviar</button>
           </div>
           <input type="file" id="archivoAudio" accept="audio/*" style="display:none">
+          <input type="file" id="archivoPdf" accept="application/pdf,.pdf" style="display:none">
           <input type="file" id="archivoEnviar" accept="audio/mpeg,audio/mp4,audio/x-m4a,audio/ogg,audio/aac,audio/webm,.mp3,.m4a,.ogg,.opus,.aac,.webm" style="display:none">
         </div>
       </div>
@@ -1026,6 +1036,46 @@
         .hubSendAudio(wa, b64, AU.blob.type);
     };
     fr.readAsDataURL(AU.blob);
+  };
+
+  /* ---------- PDF: elegir, revisar y mandar (el texto de la caja va como mensaje del PDF) ---------- */
+  var DOC = { file: null, wa: null };
+  function docCerrar(){ DOC.file = null; DOC.wa = null; $('docbox').style.display = 'none'; $('docEnviar').disabled = false; $('docEnviar').textContent = 'Enviar PDF'; }
+  $('adjPdf').onclick = function(){
+    if (!cur) return;
+    var c = chatInfo(); if (c && !(c.ventana_ms > 0)){ showErr('Pasaron más de 24 h desde su último mensaje: WhatsApp no deja mandar archivos hasta que responda el aviso.'); return; }
+    $('archivoPdf').click();
+  };
+  $('docOtro').onclick = function(){ $('archivoPdf').click(); };
+  $('docX').onclick = docCerrar;
+  $('archivoPdf').addEventListener('change', function(){
+    var f = this.files && this.files[0]; this.value = ''; if (!f) return;
+    showErr('');
+    if (!/\.pdf$/i.test(f.name) && f.type !== 'application/pdf'){ showErr('Elegí un archivo PDF.'); return; }
+    if (f.size > 15 * 1024 * 1024){ showErr('El PDF es muy pesado (máximo 15 MB desde el hub).'); return; }
+    DOC.file = f; DOC.wa = cur;
+    var kb = f.size < 1024 * 1024 ? Math.max(1, Math.round(f.size / 1024)) + ' KB' : (f.size / 1048576).toFixed(1).replace('.', ',') + ' MB';
+    $('docT').textContent = '📄 ' + f.name + ' (' + kb + ')';
+    $('docbox').style.display = 'block';
+  });
+  $('docEnviar').onclick = function(){
+    if (!DOC.file || !DOC.wa) return;
+    if (DOC.wa !== cur){ showErr('Este PDF era para otro chat. Cancelalo o volvé a ese chat.'); return; }
+    var b = $('docEnviar'), wa = DOC.wa, f = DOC.file, texto = $('txt').value.trim();
+    b.disabled = true; b.textContent = 'Enviando…'; showErr('');
+    var fr = new FileReader();
+    fr.onload = function(){
+      var b64 = String(fr.result).split(',')[1] || '';
+      run().withSuccessHandler(function(r){
+        if (!r || !r.ok){ b.disabled = false; b.textContent = 'Enviar PDF'; showErr((r && r.error) || 'No se pudo mandar el PDF.'); return; }
+        docCerrar();
+        if (texto && $('txt').value.trim() === texto){ $('txt').value = ''; autosize(); }
+        if (wa === cur) refresh();
+      }).withFailureHandler(function(e){ b.disabled = false; b.textContent = 'Enviar PDF'; showErr('No se pudo mandar el PDF: ' + ((e && e.message) || 'revisá la conexión') + '.'); })
+        .hubSendPdf(wa, b64, f.name, texto);
+    };
+    fr.onerror = function(){ b.disabled = false; b.textContent = 'Enviar PDF'; showErr('No se pudo leer el archivo.'); };
+    fr.readAsDataURL(f);
   };
 
   /* ---------- pulir con la IA ---------- */

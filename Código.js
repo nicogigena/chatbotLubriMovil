@@ -43,7 +43,7 @@
  *   humano  atendés vos desde el hub, el bot no contesta
  */
 
-const BOT_VERSION = '3.22.3'; // se ve abriendo la URL pública del bot en una ventana de incógnito
+const BOT_VERSION = '3.23.0'; // se ve abriendo la URL pública del bot en una ventana de incógnito
 const API_VERSION = 'v27.0'; // usá la misma versión que ya te funciona
 const TZ = 'America/Argentina/Buenos_Aires';
 const VENTANA_MS = 24 * 3600 * 1000;      // ventana de atención de WhatsApp
@@ -2420,11 +2420,38 @@ function hubSendAudio(wa, b64, mime) {
   if (!bytes.length) return { ok: false, error: 'El audio está vacío.' };
   if (bytes.length > 15 * 1024 * 1024) return { ok: false, error: 'El audio es muy pesado (WhatsApp acepta hasta 16 MB).' };
   if (mime === 'audio/opus') mime = 'audio/ogg';
-  const subida = subirMediaWA_(bytes, mime, 'audio.' + AUDIO_WA[mime]); // antes del candado: puede tardar
-  if (!subida.ok) return { ok: false, error: 'WhatsApp no aceptó el audio: ' + subida.error };
-  let adj = ''; // copia en Drive, para escucharlo en el hub cuando Meta ya lo borró (30 días)
+  return enviarMediaNico_(wa, bytes, mime, 'audio.' + AUDIO_WA[mime], 'audio_nico.' + AUDIO_WA[mime], '🎤 Audio de Nico', 'el audio',
+    function (id) { return { type: 'audio', audio: { id: id } }; });
+}
+
+/**
+ * Hub: manda un PDF tuyo (presupuesto, informe). Con texto opcional, que va como pie del archivo.
+ * WhatsApp acepta documentos de hasta 100 MB; acá el tope es 15 MB porque el archivo viaja del navegador a Apps Script.
+ */
+function hubSendPdf(wa, b64, nombre, texto) {
+  assertOwner_();
+  nombre = String(nombre || 'documento.pdf').replace(/[\\/:*?"<>|\r\n]/g, '').trim().slice(0, 120) || 'documento.pdf';
+  if (!/\.pdf$/i.test(nombre)) nombre += '.pdf';
+  texto = String(texto || '').trim().slice(0, 1000);
+  let bytes;
+  try { bytes = Utilities.base64Decode(String(b64 || '')); } catch (e) { return { ok: false, error: 'El archivo llegó dañado.' }; }
+  if (!bytes.length) return { ok: false, error: 'El archivo está vacío.' };
+  if (bytes.length > 15 * 1024 * 1024) return { ok: false, error: 'El PDF es muy pesado (máximo 15 MB desde el hub).' };
+  if (String.fromCharCode(bytes[0] & 255, bytes[1] & 255, bytes[2] & 255, bytes[3] & 255) !== '%PDF') return { ok: false, error: 'Ese archivo no es un PDF.' };
+  return enviarMediaNico_(wa, bytes, 'application/pdf', nombre, 'pdf_' + nombre, '📄 ' + nombre + (texto ? '\n' + texto : ''), 'el PDF',
+    function (id) { const d = { id: id, filename: nombre }; if (texto) d.caption = texto; return { type: 'document', document: d }; });
+}
+
+/**
+ * Lo común de mandar un archivo desde el hub: lo sube a WhatsApp (antes del candado, porque tarda), guarda una copia en Drive
+ * y, con el candado, lo manda si la ventana de 24 h está abierta y lo anota en Mensajes con su media_id (el hub lo abre desde ahí).
+ */
+function enviarMediaNico_(wa, bytes, mime, nombreWA, nombreDrive, textoHub, que, cuerpo) {
+  const subida = subirMediaWA_(bytes, mime, nombreWA);
+  if (!subida.ok) return { ok: false, error: 'WhatsApp no aceptó ' + que + ': ' + subida.error };
+  let adj = ''; // copia en Drive, para abrirlo en el hub cuando Meta ya lo borró (30 días)
   if (String(prop_('ADJ_GUARDAR') || 'si').toLowerCase() !== 'no') {
-    try { adj = carpetaAdjuntos_().createFile(Utilities.newBlob(bytes, mime, Utilities.formatDate(new Date(), TZ, 'yyyy-MM-dd_HHmm') + '_' + wa + '_audio_nico.' + AUDIO_WA[mime])).getId(); }
+    try { adj = carpetaAdjuntos_().createFile(Utilities.newBlob(bytes, mime, Utilities.formatDate(new Date(), TZ, 'yyyy-MM-dd_HHmm') + '_' + wa + '_' + nombreDrive)).getId(); }
     catch (e) { logError_(wa, 'adjunto', 'error', 'No se pudo copiar a Drive: ' + short_(String(e), 250)); }
   }
   const lock = LockService.getScriptLock();
@@ -2437,12 +2464,14 @@ function hubSendAudio(wa, b64, mime) {
       return { ok: false, error: 'Pasaron más de 24 h desde el último mensaje del cliente. WhatsApp solo deja escribir con la plantilla: mandale el aviso desde el hub.' };
     }
     const ctx = { c: c, row: f.row, sh: f.sh };
-    const r = api_({ messaging_product: 'whatsapp', to: c.wa_id, type: 'audio', audio: { id: subida.id } });
-    out_(ctx, 'audio', '🎤 Audio de Nico', r, 'nico', subida.id, adj);
+    const pl = cuerpo(subida.id);
+    pl.messaging_product = 'whatsapp'; pl.to = c.wa_id;
+    const r = api_(pl);
+    out_(ctx, pl.type, textoHub, r, 'nico', subida.id, adj);
     if (r.ok && c.estado !== 'humano') c.estado = 'humano';
     saveChat_(ctx);
     bump_();
-    return { ok: r.ok, id: r.id || '', error: r.ok ? '' : 'WhatsApp rechazó el audio: ' + r.error };
+    return { ok: r.ok, id: r.id || '', error: r.ok ? '' : 'WhatsApp rechazó ' + que + ': ' + r.error };
   } finally {
     lock.releaseLock();
   }
