@@ -43,7 +43,7 @@
  *   humano  atendés vos desde el hub, el bot no contesta
  */
 
-const BOT_VERSION = '3.23.0'; // se ve abriendo la URL pública del bot en una ventana de incógnito
+const BOT_VERSION = '3.24.0'; // se ve abriendo la URL pública del bot en una ventana de incógnito
 const API_VERSION = 'v27.0'; // usá la misma versión que ya te funciona
 const TZ = 'America/Argentina/Buenos_Aires';
 const VENTANA_MS = 24 * 3600 * 1000;      // ventana de atención de WhatsApp
@@ -1897,6 +1897,7 @@ function hubChats() {
   const last = sh.getLastRow();
   if (last < 2) return [];
   const now = Date.now();
+  const fij = fijados_();
   return sh.getRange(2, 1, last - 1, H_CHAT.length).getValues().map(function (r) {
     const o = {};
     H_CHAT.forEach(function (k, i) { o[k] = r[i]; });
@@ -1912,6 +1913,7 @@ function hubChats() {
     o.cola = colaDe_(o).txts;
     o.aviso = String(o.aviso || ''); o.aviso_ts = Number(o.aviso_ts) || 0;
     delete o.historial; delete o.datos;
+    o.fijado = fij.indexOf(o.wa_id) + 1; // 0 = no; 1 = el primero de arriba
     return o;
   }).sort(function (a, b) { return b.ultimo_ts - a.ultimo_ts; });
 }
@@ -3066,6 +3068,33 @@ function hubSetEtiqueta(wa, etiqueta) {
   f.sh.getRange(f.row, col).setValue(etiqueta);
   bump_();
   return { ok: true, etiqueta: etiqueta };
+}
+
+/* ===================== Hub: chats fijados ===================== */
+// Los fijados van arriba de la lista del hub. Se guardan en la propiedad FIJADOS (no en la hoja Chats: así el bot, que reescribe
+// la fila del chat con cada mensaje, nunca pisa un fijado que pusiste mientras tanto).
+const MAX_FIJADOS = 30;
+function fijados_() {
+  try { const l = JSON.parse(prop_('FIJADOS') || '[]'); return Array.isArray(l) ? l.map(String) : []; } catch (e) { return []; }
+}
+
+/** Hub: fija o desfija un chat. Devuelve la lista nueva. */
+function hubFijar(wa, fijar) {
+  assertOwner_();
+  wa = String(wa || '').replace(/\D/g, '');
+  if (!wa) return { ok: false, error: 'Chat inválido.' };
+  const lock = LockService.getScriptLock();
+  if (!lock.tryLock(10000)) return { ok: false, error: 'El bot está ocupado: probá de nuevo en unos segundos.' };
+  try {
+    let l = fijados_().filter(function (x) { return x !== wa; });
+    if (fijar) {
+      if (l.length >= MAX_FIJADOS) return { ok: false, error: 'Ya tenés ' + MAX_FIJADOS + ' chats fijados: desfijá alguno primero.' };
+      l.unshift(wa); // el último que fijaste queda primero
+    }
+    PropertiesService.getScriptProperties().setProperty('FIJADOS', JSON.stringify(l));
+    bump_();
+    return { ok: true, fijados: l };
+  } finally { lock.releaseLock(); }
 }
 
 /* ===================== Hub: mensajes anteriores ===================== */

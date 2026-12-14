@@ -32,6 +32,11 @@
   .row{display:flex;gap:12px;padding:11px 14px;border-bottom:1px solid var(--line);cursor:pointer}
   .row:hover{background:#f7f8f8}
   .row.sel{background:#eef1f3}
+  .row.fij{background:#fffbea}
+  .row.fij.sel{background:#f3eed6}
+  .pin{font-size:12px;flex:none}
+  .sepfij{font-size:11px;font-weight:700;letter-spacing:.4px;color:var(--muted);padding:6px 14px 4px;background:#fafafa;border-bottom:1px solid var(--line)}
+  #fijar.on{background:#fff4c2;border-color:#e6c84a}
   .av{width:44px;height:44px;border-radius:50%;background:#cfd8dc;color:#37474f;display:flex;align-items:center;justify-content:center;font-weight:700;flex:none}
   .rb{flex:1;min-width:0}
   .r1{display:flex;gap:8px;align-items:baseline}
@@ -215,6 +220,7 @@
         <button class="iconbtn" id="back" style="color:var(--ink)">&#x2190;</button>
         <div class="info"><div class="n" id="cn"></div><div class="s" id="cs"></div></div>
         <div id="cbtns">
+        <button class="btn" id="fijar" title="Fijar el chat arriba de la lista">📌 Fijar</button>
         <button class="btn" id="resumir" title="Resumen del chat (no se guarda)">Resumir</button>
         <select id="etiq" title="Etiqueta del chat"></select>
         <button class="btn" id="responder" title="El chat vuelve al bot y el bot contesta ya lo último que escribió el cliente">Que responda el bot</button>
@@ -339,11 +345,18 @@
       return (c.nombre + ' ' + c.wa_id + ' ' + c.ultimo_texto + ' ' + etiquetaDe(c)).toLowerCase().indexOf(qq) >= 0;
     });
     if (!vis.length){ box.appendChild(el('div', 'empty', chats.length ? 'No hay chats con ese filtro.' : 'Todavía no hay conversaciones. Cuando alguien le escriba al bot, aparece acá.')); return; }
-    vis.forEach(function(c){
-      var r = el('div', 'row' + (cur === c.wa_id ? ' sel' : ''));
+    // los fijados arriba (el último que fijaste primero), después el resto por fecha
+    var fij = vis.filter(fijadoDe).sort(function(a, b){ return ordenFij(a) - ordenFij(b); });
+    var resto = vis.filter(function(c){ return !fijadoDe(c); });
+    if (fij.length && resto.length) box.appendChild(el('div', 'sepfij', '📌 FIJADOS'));
+    var hechos = 0;
+    fij.concat(resto).forEach(function(c){
+      if (fij.length && resto.length && hechos === fij.length) box.appendChild(el('div', 'sepfij', 'TODOS'));
+      hechos++;
+      var r = el('div', 'row' + (cur === c.wa_id ? ' sel' : '') + (fijadoDe(c) ? ' fij' : ''));
       r.appendChild(el('div', 'av', initials(c)));
       var b = el('div', 'rb');
-      var r1 = el('div', 'r1'); r1.appendChild(el('div', 'nm', title(c))); r1.appendChild(el('div', 'tm', fmtList(c.ultimo_ts)));
+      var r1 = el('div', 'r1'); r1.appendChild(el('div', 'nm', title(c))); if (fijadoDe(c)) r1.appendChild(el('span', 'pin', '📌')); r1.appendChild(el('div', 'tm', fmtList(c.ultimo_ts)));
       var r2 = el('div', 'r2'); r2.appendChild(el('div', 'lt', c.ultimo_texto || ''));
       if (c.origen && c.origen.indexOf('anuncio') === 0) r2.appendChild(el('span', 'pill ad', 'ANUNCIO'));
       if (c.aviso === 'enviado') r2.appendChild(el('span', 'pill aviso', 'AVISO'));
@@ -356,6 +369,27 @@
       box.appendChild(r);
     });
   }
+
+  // fijados: c.fijado es el lugar que mandó el servidor (1 = arriba, 0 = no fijado); FIJ_PEND lo que tocaste y todavía no volvió en una lista nueva
+  var FIJ_PEND = {};
+  function fijadoDe(c){
+    if (FIJ_PEND[c.wa_id] !== undefined){ if (!!c.fijado === FIJ_PEND[c.wa_id]) delete FIJ_PEND[c.wa_id]; else return FIJ_PEND[c.wa_id]; }
+    return !!c.fijado;
+  }
+  function ordenFij(c){ return FIJ_PEND[c.wa_id] === true && !c.fijado ? 0 : (Number(c.fijado) || 999); } // recién fijado: primero
+  function renderFijar(){
+    var c = chatInfo(), b = $('fijar'); if (!c) return;
+    var on = fijadoDe(c); b.textContent = on ? '📌 Desfijar' : '📌 Fijar'; b.className = 'btn' + (on ? ' on' : '');
+  }
+  $('fijar').onclick = function(){
+    var c = chatInfo(); if (!c) return;
+    var nuevo = !fijadoDe(c), wa = c.wa_id;
+    FIJ_PEND[wa] = nuevo;
+    renderFijar(); renderChats(chats);
+    run().withSuccessHandler(function(r){
+      if (!r || !r.ok){ delete FIJ_PEND[wa]; showErr((r && r.error) || 'No se pudo fijar el chat.'); renderFijar(); renderChats(chats); return; }
+    }).withFailureHandler(function(){ delete FIJ_PEND[wa]; showErr('No se pudo fijar el chat: revisá la conexión.'); renderFijar(); renderChats(chats); }).hubFijar(wa, nuevo);
+  };
 
   function etiquetaDe(c){
     if (ET_PEND[c.wa_id] !== undefined){ if (String(c.etiqueta || '') === ET_PEND[c.wa_id]) delete ET_PEND[c.wa_id]; else return ET_PEND[c.wa_id]; }
@@ -370,6 +404,7 @@
     $('cn').textContent = title(c);
     var win = c.ventana_ms > 0 ? ('Ventana abierta, quedan ' + Math.max(1, Math.round(c.ventana_ms / 3600000)) + ' h') : 'Ventana cerrada';
     $('cs').textContent = '+' + c.wa_id + ' · ' + estadoLabel(c.estado).toLowerCase() + ' · ' + win + (c.zona ? ' · zona: ' + c.zona : '') + (c.origen ? ' · ' + c.origen : '');
+    renderFijar();
     var fb = $('fichabar'); fb.textContent = c.ficha ? 'Ficha: ' + c.ficha : ''; fb.style.display = c.ficha ? '' : 'none'; fb.classList.remove('abierta');
     var t = $('toggle');
     if (c.estado === 'humano'){ t.textContent = 'Devolver al bot'; t.className = 'btn'; }
