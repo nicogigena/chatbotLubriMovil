@@ -28,7 +28,7 @@
   .tabs{display:flex;gap:6px;padding:4px 12px 10px}
   .tab{border:1px solid var(--line);background:#fff;border-radius:999px;padding:5px 12px;font-size:13px;cursor:pointer;color:var(--muted)}
   .tab.on{background:var(--ink);color:#fff;border-color:var(--ink)}
-  #chats{flex:1;overflow-y:auto;min-height:0;overscroll-behavior:contain;-webkit-overflow-scrolling:touch;touch-action:pan-y}
+  #chats{flex:1;overflow-y:auto;overflow-x:hidden;min-height:0;overscroll-behavior:contain;-webkit-overflow-scrolling:touch;touch-action:pan-y}
   .row{display:flex;gap:12px;padding:11px 14px;border-bottom:1px solid var(--line);cursor:pointer}
   .row:hover{background:#f7f8f8}
   .row.sel{background:#eef1f3}
@@ -42,10 +42,11 @@
   .r1{display:flex;gap:8px;align-items:baseline}
   .nm{font-weight:600;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;flex:1}
   .tm{font-size:12px;color:var(--muted);flex:none}
-  .r2{display:flex;gap:8px;align-items:center;margin-top:3px}
-  .lt{font-size:13px;color:var(--muted);white-space:nowrap;overflow:hidden;text-overflow:ellipsis;flex:1}
+  .r2{display:flex;gap:6px;align-items:center;margin-top:3px;min-width:0;overflow:hidden}
+  .lt{font-size:13px;color:var(--muted);white-space:nowrap;overflow:hidden;text-overflow:ellipsis;flex:1 1 0;min-width:0}
   .badge{background:var(--ok);color:#fff;border-radius:999px;font-size:12px;font-weight:700;min-width:20px;padding:1px 7px;text-align:center}
-  .pill{font-size:10.5px;font-weight:700;border-radius:6px;padding:1px 6px;letter-spacing:.3px;flex:none}
+  .pill{font-size:10.5px;font-weight:700;border-radius:6px;padding:1px 6px;letter-spacing:.3px;flex:none;white-space:nowrap}
+  .pill.et{max-width:96px;overflow:hidden;text-overflow:ellipsis}
   .pill.humano{background:#ffe3e1;color:var(--red)}
   .pill.bot{background:#e3e9f7;color:#3e5aa8}
   .pill.ficha,.pill.zona{background:#fff1cc;color:#8a6400}
@@ -358,10 +359,12 @@
       var b = el('div', 'rb');
       var r1 = el('div', 'r1'); r1.appendChild(el('div', 'nm', title(c))); if (fijadoDe(c)) r1.appendChild(el('span', 'pin', '📌')); r1.appendChild(el('div', 'tm', fmtList(c.ultimo_ts)));
       var r2 = el('div', 'r2'); r2.appendChild(el('div', 'lt', c.ultimo_texto || ''));
-      if (c.origen && c.origen.indexOf('anuncio') === 0) r2.appendChild(el('span', 'pill ad', 'ANUNCIO'));
+      var et = etiquetaDe(c);
+      // ANUNCIO solo si hay lugar: con etiqueta o aviso la fila no da para todo (el estado y los no leídos siempre se ven)
+      if (c.origen && c.origen.indexOf('anuncio') === 0 && !et && !c.aviso) r2.appendChild(el('span', 'pill ad', 'ANUNCIO'));
       if (c.aviso === 'enviado') r2.appendChild(el('span', 'pill aviso', 'AVISO'));
       else if (c.aviso === 'perdido') r2.appendChild(el('span', 'pill perdido', 'PERDIDO'));
-      var et = etiquetaDe(c); if (et) r2.appendChild(el('span', 'pill et e' + ETIQUETAS.indexOf(et), et.toUpperCase()));
+      if (et){ var pe = el('span', 'pill et e' + ETIQUETAS.indexOf(et), et.toUpperCase()); pe.title = et; r2.appendChild(pe); }
       r2.appendChild(el('span', 'pill ' + c.estado, estadoLabel(c.estado)));
       if (c.no_leidos > 0) r2.appendChild(el('span', 'badge', String(c.no_leidos)));
       b.appendChild(r1); b.appendChild(r2); r.appendChild(b);
