@@ -19,13 +19,13 @@ const ARCH = ['Código.js', 'Analisis.js'];
   b.avanzar(24 * HORA); b.ejecucion();
   const pedidosAntes = b.iaPedidos.length;
   b.ia.push({ resumen: 'Consultó por focos y agradeció.', veredicto: 'con_observaciones', hallazgos: [
-    { tipo: 'mensaje_de_mas', gravedad: 'media', hora: '10:00', cita: 'La visita para cambio de focos cuesta $25.000', que_paso: 'Le mandó el precio sin que lo pida — y preguntó dos cosas.', arreglo: 'Preguntar primero qué necesita.' }] });
+    { tipo: 'mensaje_de_mas', gravedad: 'media', hora: '10:00', cita: 'La visita para cambio de focos cuesta $25.000', que_paso: 'Le mandó el precio sin que lo pida \u2014 y preguntó dos cosas.', arreglo: 'Preguntar primero qué necesita.' }] });
   b.ia.push({ resumen: 'Saludó y eligió una opción del menú.', veredicto: 'sin_problemas', hallazgos: [] });
   const r = b.R('analisisChats()');
   p.si(/Listo: 2 chats/.test(r), 'analiza los dos chats donde escribió el bot: ' + r);
   const filas = b.hoja('Analisis_chats');
   p.eq(filas.map(function (f) { return [f['cliente'], f['veredicto'], f['tipo']]; }), [['Elsa Prueba', 'con_observaciones', 'mensaje_de_mas'], ['Fede Prueba', 'sin_problemas', '(sin problemas)']], 'una fila por hallazgo y una por chat sin problemas');
-  p.si(filas[0]['qué pasó'].indexOf('—') < 0, 'la raya larga que escriba la IA se saca');
+  p.si(filas[0]['qué pasó'].indexOf('\u2014') < 0, 'la raya larga que escriba la IA se saca');
   const enviado = JSON.stringify(b.iaPedidos.slice(pedidosAntes));
   p.si(enviado.indexOf('Elsa Prueba') < 0 && enviado.indexOf('5492915550021') < 0, 'a la IA no le van el nombre ni el teléfono');
   p.si(/10:00 CLIENTE: hola, una consulta por los focos/.test(b.iaPedidos[pedidosAntes].messages[0].content) && /10:00 BOT: La visita/.test(b.iaPedidos[pedidosAntes].messages[0].content), 'el chat le llega con hora y quién habla');

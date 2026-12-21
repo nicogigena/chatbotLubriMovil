@@ -43,7 +43,7 @@
  *   humano  atendés vos desde el hub, el bot no contesta
  */
 
-const BOT_VERSION = '3.30.0'; // se ve abriendo la URL pública del bot en una ventana de incógnito
+const BOT_VERSION = '3.31.0'; // se ve abriendo la URL pública del bot en una ventana de incógnito
 const API_VERSION = 'v27.0'; // usá la misma versión que ya te funciona
 const TZ = 'America/Argentina/Buenos_Aires';
 const VENTANA_MS = 24 * 3600 * 1000;      // ventana de atención de WhatsApp
@@ -259,6 +259,38 @@ function configHoja_() {
   CONFIG_LEYENDO = false;
   CONFIG_MEMO = m;
   return m;
+}
+
+/**
+ * Copia de las hojas de configuración para el repo (carpeta config/): arma reglas.csv, conocimiento.csv y textos.csv en la carpeta de Drive
+ * "Config del bot (copia para el repo)" y deja el link en el registro. Así quien toque el código puede leer las reglas y los textos.
+ * No lleva datos de clientes. Los mails y los teléfonos o números largos (un CBU) salen tapados, pero el repo es público: mirá los archivos
+ * antes de subirlos (un alias de pago, por ejemplo, no se puede detectar). La planilla sigue siendo la fuente de verdad.
+ */
+function configTapar_(t) {
+  return String(t == null ? '' : t)
+    .replace(/[\w.+-]+@[\w-]+\.[\w.-]+/g, '(mail)')
+    .replace(/\+?\d{10,}/g, '(número)')
+    .replace(/\+\s?54[\s\d()-]{8,}\d/g, '(número)')
+    .replace(/\b\(?\d{2,4}\)?[ -]\d{3,4}[ -]\d{4}\b/g, '(número)');
+}
+function configExportar() {
+  const ss = ss_(), out = {};
+  const csv = function (filas) { return filas.map(function (f) { return f.map(function (v) { return '"' + configTapar_(v).replace(/"/g, '""') + '"'; }).join(','); }).join('\n') + '\n'; };
+  [['Reglas', 2, 'reglas.csv'], ['Conocimiento', 3, 'conocimiento.csv'], ['Textos', 2, 'textos.csv']].forEach(function (d) {
+    const sh = ss.getSheetByName(d[0]), n = sh ? sh.getLastRow() : 0;
+    out[d[2]] = csv(n ? sh.getRange(1, 1, n, d[1]).getValues().filter(function (r) { return r.some(function (v) { return String(v).trim() !== ''; }); }) : []);
+  });
+  try {
+    const nombre = 'Config del bot (copia para el repo)', it = DriveApp.getFoldersByName(nombre);
+    const carpeta = it.hasNext() ? it.next() : DriveApp.createFolder(nombre);
+    Object.keys(out).forEach(function (k) {
+      const ya = carpeta.getFilesByName(k);
+      if (ya.hasNext()) ya.next().setContent(out[k]); else carpeta.createFile(k, out[k], 'text/csv');
+    });
+    Logger.log('Listo: ' + carpeta.getUrl() + '. Bajá los tres archivos a la carpeta config/ del repo, miralos y subilos.');
+  } catch (e) { Logger.log('No se pudieron guardar en Drive: ' + e); }
+  return out;
 }
 
 /**
@@ -725,7 +757,7 @@ function procesar_(body) {
   return pendientes;
 }
 
-const TIPOS_CONOCIDOS = ['text', 'interactive', 'button', 'image', 'audio', 'video', 'document', 'sticker', 'location'];
+const TIPOS_CONOCIDOS = ['text', 'interactive', 'button', 'image', 'audio', 'video', 'document', 'sticker', 'location', 'request_welcome'];
 function parseMsg_(m) {
   const t = m.type;
   let texto = '', media = '', btn = '';
@@ -752,7 +784,7 @@ function parseMsg_(m) {
   } else if (t === 'location') {
     const l = m.location;
     texto = [l.name, l.address].filter(Boolean).join(' | ') + ' https://maps.google.com/?q=' + l.latitude + ',' + l.longitude;
-  } else if (t === 'reaction') {
+  } else if (t === 'reaction' || t === 'system') { // system: avisos de WhatsApp (por ejemplo, que el cliente cambió de número), no hay nada que contestar
     return null;
   }
   // Lo que WhatsApp no le pasa al bot (una encuesta, un contacto, un mensaje de un tipo nuevo) llega como "unsupported" o con un tipo que no se conoce
@@ -1640,7 +1672,7 @@ function fichaStep_(ctx, p) {
  * sin pregunta y sin pedido de datos ("pasame", "me falta"). "Pasame el modelo y Nico te arma el presupuesto" no cuenta: sigue juntando datos.
  */
 const PROMESA_RE = /\bnico (te|le|les|los|las) (va a |va a estar |estar[aá] )?(escrib|contact|respond|contest|llam|habl|confirm|avis|cotiz|pas[aá] |pasa(r|r[aá])? |arm[aá] |arma(r|r[aá])? |mand[aá] |manda(r|r[aá])? )|\b(paso|pasamos|derivo|aviso|avisamos|comento|consulto|pregunto|mando|dejo|hago llegar)( \S+){0,4} (a|con|para) nico\b|\b(te|se) lo (confirma|pasa|dice|cotiza|arma|responde|contesta|resuelve) nico\b|\bya (le )?(avis[eé]|pas[eé])( \S+){0,3} a nico\b|\bya tengo (todo|todos los datos|lo que (necesito|hace falta|hacía falta))\b|\bqued[aá]s? (anotad|agendad)[oa]\b/i;
-const PIDE_DATO_RE = /\b(pas[aá]me|cont[aá]me|dec[ií]me|mand[aá]me|confirm[aá]me|indic[aá]me|necesito (saber|que me)|me falta|me faltar[ií]a|falta(r[ií]a)? saber)\b/i;
+const PIDE_DATO_RE = /\b(pas[aá]me|cont[aá]me|dec[ií]me|mand[aá]me|confirm[aá]me|indic[aá]me|necesito|(me|nos) falta|falta(r[ií]a)?n? (el|la|los|las|saber|un|una|tu)\b|cuando (me |tengas|puedas)|en cuanto (me |tenga)|apenas (me |tenga)|si me (pas|dec|mand|cont|confirm))/i;
 function promesaSinCierre_(respuesta) {
   const t = String(respuesta || '');
   return !!t.trim() && !/[?¿]/.test(t) && !PIDE_DATO_RE.test(t) && PROMESA_RE.test(t);

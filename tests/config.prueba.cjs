@@ -54,4 +54,17 @@ const cfg = function (b, k, v) { b.ctx.__kv = [k, v, '']; b.R('sheet_("Config").
   p.eq([b.R('gastoMes_()'), Number(b.props.IA_GASTO_EXTRA_202603)], [0.5, 2], 'el tope mira solo el gasto de los chats');
 })();
 
+// configExportar: las hojas de configuración como CSV, con mails y teléfonos tapados
+(function () {
+  const b = crear();
+  b.ctx.__kv = ['Seña', 'La seña se manda al 291 555-0123 o a cobros@example.com. El service sale $ 279.000 y los focos $25.000, modelos 2010 a 2015. CBU 0000003100012345678901.', 'si'];
+  b.R('sheet_("Conocimiento").appendRow(__kv)');
+  b.ctx.DriveApp = { getFoldersByName: function () { throw new Error('sin Drive en la prueba'); } };
+  const o = b.R('configExportar()');
+  p.eq(Object.keys(o).sort(), ['conocimiento.csv', 'reglas.csv', 'textos.csv'], 'arma los tres archivos');
+  p.si(/"tema","detalle","activa"/.test(o['conocimiento.csv']) && /REGLA DE PRUEBA/.test(o['reglas.csv']) && /"clave","texto"/.test(o['textos.csv']), 'con el encabezado y las filas de cada hoja');
+  p.si(o['conocimiento.csv'].indexOf('555-0123') < 0 && o['conocimiento.csv'].indexOf('cobros@') < 0 && o['conocimiento.csv'].indexOf('0000003100012345678901') < 0, 'el teléfono, el mail y el CBU salen tapados');
+  p.si(/\$ 279\.000/.test(o['conocimiento.csv']) && /\$25\.000/.test(o['conocimiento.csv']) && /2010 a 2015/.test(o['conocimiento.csv']), 'los precios y los años quedan');
+})();
+
 p.fin();

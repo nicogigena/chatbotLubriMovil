@@ -71,6 +71,8 @@ const HORA = 3600000;
   p.eq([c.chat(W).estado, c.redes()], ['ficha', []], 'con una pregunta en la respuesta tampoco');
   p.eq([b.F('promesaSinCierre_', 'Genial, cualquier cosa estoy a disposición.'), b.F('promesaSinCierre_', 'Listo, ya tengo todo. Nico te va a escribir.'), b.F('promesaSinCierre_', 'Eso te lo confirma Nico.'), b.F('promesaSinCierre_', 'Nico trabaja de lunes a sábado.')],
     [false, true, true, false], 'qué frases cuentan como promesa');
+  p.eq(['Nico te pasa el presupuesto cuando me digas el año.', 'Dale, en cuanto me pases la zona Nico te escribe.', 'Bárbaro, falta el motor y Nico te cotiza.', 'Mmm, no me queda claro el modelo, eso te lo confirma Nico. Contame qué trabajo necesitás hacerle.', 'No hace falta nada más, Nico te escribe en un rato.', 'Listo, le aviso a Nico.'].map(function (t) { return b.F('promesaSinCierre_', t); }),
+    [false, false, false, false, true, true], 'si todavía está pidiendo un dato no es una promesa, aunque nombre a Nico');
 })();
 
 // 6) La caché del último mensaje vuelve vacía: antes la respuesta se descartaba en silencio
@@ -98,6 +100,7 @@ const HORA = 3600000;
   p.eq(c.entra(W, { tipo: 'sticker' }), ['(reacción 👍)'], 'un sticker después de la despedida: reacción, no el menú');
   p.eq(c.entra(W, { tipo: 'unsupported', errors: [{ code: 131051, title: 'Message type unknown' }] }), [c.R('TXT.no_soportado')], 'un mensaje no soportado: se le pide que lo escriba');
   p.eq(c.entra(W, { tipo: 'unsupported' }), [], 'el segundo, dentro de las 6 h, no se contesta');
+  p.eq([c.entra(W, { tipo: 'system' }), c.entra(W, { tipo: 'reaction' })], [[], []], 'los avisos de sistema de WhatsApp y las reacciones del cliente no se contestan');
   p.eq(c.redes().filter(function (x) { return x === 'sticker' || x === 'no_soportado'; }), ['sticker', 'sticker', 'no_soportado', 'no_soportado'], 'quedan anotados');
 })();
 

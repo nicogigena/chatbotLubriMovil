@@ -17,6 +17,10 @@ Leé esto antes de tocar código.
 - **Git: todo directo en `main`.** Commit y push siempre a `main`, sin ramas aparte, para que `git pull` en la compu de Nico no tenga sorpresas.
 - No expliques cómo publicar (pegar archivos, nueva versión, disparadores) salvo que lo pida.
 - Cuando cambie una regla de la hoja Reglas, pasale la regla completa, no solo la parte modificada.
+- **Cada mensaje del bot se cobra:** al diseñar cualquier cosa nueva, contá cuántos mensajes salientes agrega. Una reacción no se cobra.
+- **Antes de sumar una red, fijate si otra se puede ampliar.** Las redes están en la lista `REDES` y cada una deja su fila en la hoja Redes; `podaRedes` muestra las que no saltan.
+- **Cada arreglo lleva su prueba,** con el caso real que falló y datos inventados. Antes de subir: `node tests/correr.cjs` (ver la sección 7).
+- Si Nico pregunta qué pensás de una idea, opiná primero: no salgas a implementar.
 - Los textos para clientes: con voseo, cortos y sin sonar a robot. El bot es el asistente y el trabajo lo hace Nico: nunca "hacemos", "lo hago" ni "tomo el trabajo".
 
 ## 3. Seguridad
@@ -35,8 +39,11 @@ Los archivos son los que baja `clasp pull` (por eso `.js` en vez de `.gs`). No a
 | `Código.js` | Todo el bot: webhook (`doPost`, `doGet`), cola con candado, flujo de botones, IA (`iaFicha_`, `systemIA_`), cotización, recordatorios, audios y las funciones `hub*`. |
 | `Hub.html` | El hub (HTML, CSS y JS en un solo archivo). Lo sirve `doGet`. |
 | `Examencharla.js` | Examen de la charla: unos 60 escenarios contra la IA real con el mismo prompt del bot. Entradas: `charlaExamen`, `charlaOpusDondeFalla`, `charlaRepaso` (propiedad `CH_SOLO`). Resultado en las hojas `Charla_examen` y `Charla_resumen`. |
+| `Analisis.js` | Análisis de chats con IA: `analisisChats` manda cada chat del día a Sonnet y deja los errores del bot, con hora y cita, en la hoja `Analisis_chats` (resumen por día en `Analisis_resumen`). Ver la sección 5. |
 | `Examen.js` | Examen de autos: le pregunta a cada modelo los motores de cada auto de la hoja `cars` y los compara. Entrada: `examenAutos`. |
 | `appsscript.json` | Manifiesto: zona horaria de Buenos Aires, V8, web app pública (es la del webhook). |
+| `tests/` | Pruebas en Node, fuera de Apps Script (sección 7). Los archivos son `.cjs` para que clasp no los suba nunca. |
+| `config/` | Copias de las hojas Reglas, Conocimiento y Textos (`configExportar`) y `reglas_propuestas.md`. Nunca datos de clientes. Ver `config/LEEME.md`. |
 
 ## 5. Cómo está armado
 
@@ -54,6 +61,13 @@ Los archivos son los que baja `clasp pull` (por eso `.js` en vez de `.gs`). No a
 - **Mensajes armados (`plantilla`):** cuando la IA marca `focos` o `vtv` (inspección pre-VTV), la primera vez sale el texto fijo de la hoja Textos (`focos_precio`, `vtv_precio`) en lugar de su respuesta. Esos trabajos no piden el motor (`sinMotor_`) ni pasan por la cotización de `cars`. Pre-VTV sigue con `vtv_zona` o `vtv_auto` según lo que falte.
 - **Zonas (3.19):** la hoja `Zonas` se llena sola con las zonas que dicen los clientes (`anotarZona_`): suma una consulta y la fecha, o agrega la fila si no está ni como alias. Un chat cuenta una vez por zona cada 12 h. Como la hoja nunca queda vacía, el modo zona de los anuncios acepta cualquier zona y deriva a Nico solo las marcadas `atiende = no`.
 - **No repetir (3.25):** el recordatorio sale una sola vez por charla (`recordatorio_ts` contra `sesion_ts`) y solo si el último mensaje del bot dejó una pregunta o botones (`ultimoBotPregunta_`). Un "por ahora no" o "más adelante te aviso" en la ficha se despide con `focos_no` y el chat vuelve a `bot`, sin IA (`ahoraNo_`; el "por ahora no" solo vale únicamente si el bot no había preguntado, porque puede ser la respuesta a "¿pierde aceite?"). Si la IA repite lo último que salió y no pregunta nada, va 👍 en vez del texto y el chat vuelve a `bot` (`repiteUltimo_`). Un "si si" o "bueno" después de un mensaje sin pregunta ni botones también es cortesía (`CORTESIA_SI`).
+- **Redes (3.26):** cada red deja una fila en la hoja `Redes` (`red_`; lista y descripción en `REDES`): `promesa_sin_aviso` (la IA dice que Nico le escribe sin marcar `listo` ni `derivar`: el chat pasa a Nico igual, `promesaSinCierre_`), `sticker` (no recibe el menú ni llama a la IA), `no_soportado` (lo que WhatsApp no le pasa al bot se contesta una vez cada 6 h), `maquina` ("¿hablo con una máquina?" en la ficha: texto `soy_asistente` y pasa a Nico) y las que ya había (`listo_sin_datos`, `monto_no_listado`, `duda_auto`, `cortesia`, `ahora_no`, `repite_ultimo`, `boton_viejo`, `ya_dijo`, `frustracion`, `pide_nico`). `podaRedes` arma `Poda_redes` con cuántas veces saltó cada una. Los errores técnicos siguen en Errores: `ult_cache_vacia` es la caché sin el último mensaje del cliente (`ultimoMid_` toma `ultimo_in_id` del chat; antes la respuesta se descartaba en silencio).
+- **Propiedades y hoja Config (3.27):** `prop_` lee todas las propiedades juntas una vez por ejecución (`PROPS_MEMO`) y `ss_` abre la planilla una sola vez (`SS_MEMO`). Si la clave no está en Propiedades, sale de la hoja `Config` (clave, valor), con copia de respaldo en la propiedad `CONFIG_COPIA` por si la planilla no responde. Solo de Propiedades: secretos, `HUB_USERS`, `NOTIFY_EMAIL`, `PHONE_ID` (`PROP_QUEDA_RE`). Lo que escribe el código se lee siempre en el momento (`PROP_FRESCA_RE`): si sumás una propiedad que el código escribe, agregala ahí. `propiedadesAConfig` pasa a la hoja las que pueden vivir ahí (el editor deja cargar hasta 50).
+- **Gasto de IA (3.27):** `gastoSumar_`. Los exámenes y el análisis de chats suman en `IA_GASTO_EXTRA_<mes>` y no cuentan para el tope del mes, que es el gasto de los chats.
+- **Consultas a medias (3.28):** a las 20 h (`A_MEDIAS_HORA`) sale un mail con los chats del día que quedaron en `ficha` o `zona` sin llegar a Nico (`consultasAMedias_`, desde `recordatorios`). No manda nada por WhatsApp. `A_MEDIAS` = no lo apaga.
+- **Análisis de chats (3.29, `Analisis.js`):** `analisisChats` analiza los días de `ANALISIS_FECHAS` (vacío = ayer) en lotes de 4 minutos que se relanzan solos. A la IA no le van el nombre ni el teléfono. Cada hallazgo trae lo que el bot registró en Redes y Errores a 3 minutos de esa hora. `MODELO_ANALISIS` (sonnet por defecto), `ANALISIS_DIARIO` = si (corre cada mañana) y `ANALISIS_MAIL` = si (manda el resumen), los dos apagados por defecto.
+- **Hub (3.30):** el 📎 manda fotos (JPG o PNG; webp y las pesadas se pasan a JPG en el navegador), PDF, Word y Excel (`hubSendArchivo`; `hubSendPdf` queda para un hub más viejo). Acciones de fondo (`deFondo` en `Hub.html`): tomar el chat, etiqueta y fijar cambian al instante, dicen "Guardando…", reintentan una vez y vuelven atrás si fallan. Lo que manda mensajes no se reintenta nunca. **Toda acción nueva del hub que no mande mensajes va con `deFondo`.** Al abrir un chat el punto verde se va y una lista vieja no lo repone (`LEIDO_PEND`); si el servidor no pudo marcarlo leído, `hubMessages` devuelve `reintentar`.
+- **Esquema de la IA:** `iaTool_`. Con `IA_REQUERIDOS` = si los datos de la ficha son obligatorios en la herramienta (apagado: probar antes con `charlaExamen`, que usa la misma función).
 - **Chats fijados (3.24):** 📌 en el encabezado (`hubFijar`). Se guardan en la propiedad `FIJADOS` (lista de números, hasta 30), no en la hoja Chats, para que `writeChat_` no los pise. `hubChats` manda `fijado` con el lugar (1 = arriba, 0 = no).
 - **Hub (3.18):** etiquetas por chat (`ETIQUETAS`), "Que responda el bot" (`hubDevolverResponder`), cargar mensajes anteriores (`hubMessagesAntes`) y los números del mes (botón 📊, `hubMetricas`).
 - **Drive:** la copia de adjuntos usa `DriveApp`. Al sumar un servicio de Google nuevo, hay que autorizarlo una vez desde el editor antes de publicar: si no, el webhook falla entero.
@@ -65,3 +79,17 @@ Los archivos son los que baja `clasp pull` (por eso `.js` en vez de `.gs`). No a
 - `guardar.bat`: `git pull` de `main` y `clasp push` (sube el código al editor, sin deploy).
 - `publicar.bat`: lo mismo y además crea una versión y deploya. Lee los IDs de `ids.bat` (`set WH=...`, `set APP=...`), que **no va al repo**: el repo es público y con el ID del webhook cualquiera le puede mandar mensajes falsos al bot (`doPost` no verifica firma).
 - Si `WH` y `APP` son iguales (webhook y hub en la misma implementación), publica una sola. Si son distintos, el hub sale con el manifiesto cambiado a `MYSELF` (Solo yo). Nunca `USER_ACCESSING` con el `isOwner_()` actual.
+
+## 7. Pruebas
+
+```bash
+node tests/correr.cjs          # todas las pruebas (no hace falta instalar nada)
+node tests/hub.navegador.cjs   # el hub en un navegador de verdad (necesita Playwright)
+```
+
+- `tests/bot.cjs` es el arnés: carga `Código.js` en Node con Google simulado (planilla en memoria, caché, propiedades, candado, mails) y con WhatsApp y la IA de mentira. Una prueba hace entrar un mensaje por `doPost` (`b.entra`), carga lo que va a contestar la IA (`b.ia.push`) y mira qué salió (`b.salio`, `b.chat`, `b.redes`, `b.mails`).
+- Cada archivo `*.prueba.cjs` cubre un tema: `redes`, `config`, `amedias`, `analisis`, `hubservidor`.
+- El reloj de las pruebas arranca un martes a las 10 de la mañana y se mueve con `b.avanzar(ms)`. `b.ejecucion()` simula una ejecución nueva (en Apps Script las variables globales arrancan de cero cada vez).
+- Lo que no se puede probar en Node (la IA real, WhatsApp, la planilla real) se prueba con `charlaExamen` y con un número de prueba (`MODO_PRUEBA`, `CLAVE_REINICIAR`).
+- Datos siempre inventados: nunca un teléfono, un nombre ni una charla real.
+
