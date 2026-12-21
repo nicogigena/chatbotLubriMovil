@@ -43,7 +43,7 @@
  *   humano  atendés vos desde el hub, el bot no contesta
  */
 
-const BOT_VERSION = '3.25.0'; // se ve abriendo la URL pública del bot en una ventana de incógnito
+const BOT_VERSION = '3.26.0'; // se ve abriendo la URL pública del bot en una ventana de incógnito
 const API_VERSION = 'v27.0'; // usá la misma versión que ya te funciona
 const TZ = 'America/Argentina/Buenos_Aires';
 const VENTANA_MS = 24 * 3600 * 1000;      // ventana de atención de WhatsApp
@@ -78,6 +78,8 @@ const TXT = {
   aviso_no: 'Dale, gracias por avisar. Si más adelante lo necesitás, escribí por acá.',
   audio_vacio: 'No se escuchó nada en el audio 🙂 ¿Me lo mandás de nuevo o me lo escribís?',
   frustracion: 'Perdón si me enredé 🙏 ¿Querés que te pase con Nico?',
+  no_soportado: 'No pude abrir lo que me mandaste 🙂 ¿Me lo escribís o me lo mandás como foto?', // un tipo de mensaje que WhatsApp no le pasa al bot: sale una vez cada 6 h
+  soy_asistente: 'Soy el asistente virtual de LubriMóvil 🙂 Te paso con Nico, que te escribe en cuanto pueda.', // preguntó si habla con una máquina
   // {auto}, {monto} e {incluye} los completa el bot con la hoja cars. || separa mensajes (el último lleva los botones)
   cotizacion: 'Bien, te comento por si acaso. El servicio es a domicilio, así no tenés que preocuparte por traslados ni esperas, podés ver todo el proceso y conocer los insumos.||Se trabaja solo con insumos homologados y de primera línea, y se entrega un informe al finalizar.\n\n💵 Service 10k - {auto}: {monto}\nIncluye: {incluye}\n\n💳 Se aceptan todos los medios de pago. Efectivo 10% menos.'
 };
@@ -121,6 +123,61 @@ const H_IA = ['ts', 'wa_id', 'tokens_in', 'tokens_out', 'usd', 'ok', 'detalle', 
 const LIMITE_MSG_HORA = 30;   // mensajes de un mismo número por hora; pasado eso el bot deja de contestarle y te avisa
 const LIMITE_IA_DIA = 15;     // llamadas a la IA por número en 24 h; pasado eso sigue el flujo fijo y te deriva
 const H_ERRORES = ['fecha', 'wa_id', 'origen', 'codigo', 'detalle'];
+const H_REDES = ['fecha', 'wa_id', 'red', 'detalle'];
+/**
+ * Las redes del código: los casos en que el código corrige, frena o reemplaza lo que harían la IA o el flujo. Cada vez que una salta queda una fila
+ * en la hoja Redes (red_), para saber cuáles sirven y cuáles no saltan nunca (podaRedes). No son errores: los errores van a la hoja Errores.
+ * Antes de sumar una red, fijate si otra se puede ampliar. Si sumás una, sumala acá: una que no esté en la lista queda igual anotada y podaRedes la marca.
+ */
+const REDES = {
+  ahora_no: 'Dijo "por ahora no" o "más adelante te aviso": despedida fija y el chat vuelve al bot, sin IA',
+  boton_viejo: 'Tocó un botón de un mensaje anterior o dos veces el mismo: se ignora',
+  cortesia: 'Un "gracias", "ok" o "si si" después de un mensaje sin pregunta: reacción en vez de texto',
+  duda_auto: 'La IA quiso derivar por un auto que no le cierra: primero se le pregunta al cliente',
+  frustracion: 'Se trabó o se enojó: se le ofrece pasar con Nico',
+  listo_sin_datos: 'La IA dio la ficha por lista y faltaban datos: se piden',
+  maquina: 'Preguntó si habla con una máquina o con una persona: se le dice la verdad y pasa con Nico',
+  monto_no_listado: 'La IA nombró un monto que no está en la hoja Conocimiento: no se manda y pasa a Nico',
+  no_soportado: 'Mandó algo que WhatsApp no le pasa al bot: se le pide que lo escriba (una vez cada 6 h)',
+  pide_nico: 'Pidió hablar con Nico en medio de la ficha: pasa directo',
+  promesa_sin_aviso: 'La IA le dijo que Nico le escribe (o que ya tiene todo) sin cerrar la ficha: el chat pasa a Nico igual',
+  repite_ultimo: 'La IA repitió lo último que salió sin preguntar nada: reacción en vez de texto',
+  sticker: 'Mandó un sticker: no se manda el menú ni se llama a la IA',
+  ya_dijo: 'Dijo "ya te dije": se buscan los datos en las charlas anteriores antes de llamar a la IA'
+};
+function red_(wa, red, detalle) {
+  try { sheet_('Redes').appendRow([new Date(), String(wa || ''), red, short_(detalle, 200)].map(sinFormula_)); }
+  catch (e) { console.error('red ' + red + ': ' + e); }
+}
+/**
+ * Correla a mano desde el editor: arma la hoja Poda_redes con cuántas veces saltó cada red en los últimos días (30 por defecto, podaRedes(60) para otro plazo).
+ * Arriba las que no saltaron nunca (candidatas a sacar), después las demás de más a menos.
+ */
+function podaRedes(dias) {
+  dias = Number(dias) > 0 ? Number(dias) : 30;
+  const desde = Date.now() - dias * 86400000, cuenta = {};
+  Object.keys(REDES).forEach(function (k) { cuenta[k] = { n: 0, ult: 0, chats: {} }; });
+  const sh = sheet_('Redes'), last = sh.getLastRow();
+  if (last >= 2) sh.getRange(2, 1, last - 1, 3).getValues().forEach(function (r) {
+    const ts = r[0] instanceof Date ? r[0].getTime() : new Date(r[0]).getTime();
+    if (!(ts >= desde)) return;
+    const k = String(r[2] || '').trim(); if (!k) return;
+    const c = cuenta[k] || (cuenta[k] = { n: 0, ult: 0, chats: {} });
+    c.n++; if (ts > c.ult) c.ult = ts; c.chats[String(r[1])] = 1;
+  });
+  const filas = Object.keys(cuenta).map(function (k) {
+    const c = cuenta[k];
+    return [k, REDES[k] || '(no está en la lista REDES del código)', c.n, Object.keys(c.chats).length, c.ult ? Utilities.formatDate(new Date(c.ult), TZ, 'dd/MM/yyyy HH:mm') : '', c.n ? '' : 'No saltó en ' + dias + ' días'];
+  }).sort(function (a, b) { return (a[2] ? 1 : 0) - (b[2] ? 1 : 0) || b[2] - a[2] || (a[0] < b[0] ? -1 : 1); });
+  const ss = ss_();
+  let out = ss.getSheetByName('Poda_redes');
+  if (!out) out = ss.insertSheet('Poda_redes');
+  const n0 = out.getLastRow();
+  if (n0 >= 1) out.getRange(1, 1, n0, 6).setValues(Array.from({ length: n0 }, function () { return ['', '', '', '', '', '']; }));
+  out.getRange(1, 1, 1, 6).setValues([['red', 'qué hace', 'veces', 'chats distintos', 'última vez', 'nota']]).setFontWeight('bold');
+  out.getRange(2, 1, filas.length, 6).setValues(filas);
+  return filas;
+}
 const H_ZONAS = ['zona', 'alias', 'aviso', 'atiende', 'consultas', 'ultima_vez']; // se llena sola con las zonas que dicen los clientes (anotarZona_). atiende = no: el modo zona de los anuncios deriva a Nico
 const SOLO_SALUDO = /^\s*[¡!]*\s*(hola|holis?|buenas|buen d[ií]a|buenos d[ií]as|buenas tardes|buenas noches|hey|ola)[\s!.,¡?]*$/i;
 const PALABRAS_SERVICE = /service|servicio|cotiz|presupuesto|precio|cu[aá]nto|sale|cuesta|aceite|filtro|freno|cambio de|correa|bater[ií]a|amortiguador|embrague/i;
@@ -235,6 +292,13 @@ function initSheets_(ss) {
     er.setFrozenRows(1);
   }
   er.getRange(1, 1, 1, H_ERRORES.length).setValues([H_ERRORES]).setFontWeight('bold');
+  let rd = ss.getSheetByName('Redes');
+  if (!rd) {
+    rd = ss.insertSheet('Redes');
+    rd.getRange('B:B').setNumberFormat('@');
+    rd.setFrozenRows(1);
+  }
+  rd.getRange(1, 1, 1, H_REDES.length).setValues([H_REDES]).setFontWeight('bold');
   const extra = ss.getSheetByName('Hoja 1') || ss.getSheetByName('Sheet1');
   if (extra && ss.getSheets().length > 1) ss.deleteSheet(extra);
   return ss;
@@ -468,11 +532,25 @@ function esperaMs_() {
   return isNaN(n) || n < 0 ? 5000 : Math.min(n, 20) * 1000;
 }
 
+/**
+ * El id del último mensaje del cliente, para saber si mientras se esperaba llegó otro más nuevo. Sale de la caché (ult_<número>).
+ * Apps Script no garantiza la caché: si vuelve vacía se toma ultimo_in_id del chat y queda ult_cache_vacia en Errores (si aparece seguido, la caché está fallando).
+ * Antes, con la caché vacía, la respuesta se descartaba en silencio y el cliente quedaba sin contestar y sin ningún registro.
+ */
+function ultimoMid_(wa, c) {
+  let v = null;
+  try { v = CacheService.getScriptCache().get('ult_' + wa); } catch (x) {}
+  if (v) return v;
+  let id = '';
+  try { if (!c) { const f = chatRow_(wa); if (f) c = readChat_(f.sh, f.row); } id = String((c && c.ultimo_in_id) || ''); } catch (x) {}
+  logError_(wa, 'ult_cache_vacia', id ? 'del chat' : 'sin dato', 'La caché no tenía el último mensaje del cliente: se tomó el de la hoja Chats.');
+  return id;
+}
+
 /** El turno de la IA con el candado tomado. Si mientras tanto llegó otro mensaje del cliente, lo contesta ese. */
 function iaTurno_(pd) {
-  const cache = CacheService.getScriptCache();
-  if (cache.get('ult_' + pd.wa) !== pd.mid) return;
   const ctx = upsertChat_(pd.wa, '');
+  if (ultimoMid_(pd.wa, ctx.c) !== pd.mid) return;
   if (ctx.c.estado !== 'ficha') return; // mientras tanto tomaste el chat o cambió el flujo
   paso_('IA ' + pd.wa);
   fichaStep_(ctx, pd.p);
@@ -485,7 +563,7 @@ function iaDiferida_(pd, lock) {
   try {
     Utilities.sleep(pd.larga ? Math.max(esperaMs_(), esperaLargaMs_()) : esperaMs_());
     const cache = CacheService.getScriptCache();
-    if (cache.get('ult_' + pd.wa) !== pd.mid) return; // llegó un mensaje más nuevo: lo contesta él, con todo el historial
+    if (ultimoMid_(pd.wa) !== pd.mid) return; // llegó un mensaje más nuevo: lo contesta él, con todo el historial
     if (!lock.tryLock(LOCK_ESPERA_MS)) { // no se pierde: queda en la hoja Cola y lo contesta el disparador de cada minuto
       const enc = encolar_('ia', pd);
       logError_(pd.wa, 'lock', enc ? 'en cola' : 'sin procesar', enc ? 'La respuesta de la IA quedó en cola por candado ocupado.' : 'La IA no llegó a contestar: ' + short_(pd.p.texto, 200));
@@ -541,7 +619,7 @@ function procesar_(body) {
           cache.put('m' + m.id, '1', 21600);
           const p = parseMsg_(m);
           if (!p) return;
-          if (botonViejo_(m, p)) { console.log('Botón de un mensaje anterior o tocado dos veces, se ignora: ' + p.btn); return; }
+          if (botonViejo_(m, p)) { red_(m.from, 'boton_viejo', p.btn); return; }
           try { cache.put('ult_' + m.from, m.id, 3600); } catch (x) {} // el último mensaje de este cliente (cancela esperas anteriores)
           const ctx = upsertChat_(m.from, nombres[m.from]);
           ctx.mid = m.id; ctx.pendientes = pendientes;
@@ -560,6 +638,7 @@ function procesar_(body) {
   return pendientes;
 }
 
+const TIPOS_CONOCIDOS = ['text', 'interactive', 'button', 'image', 'audio', 'video', 'document', 'sticker', 'location'];
 function parseMsg_(m) {
   const t = m.type;
   let texto = '', media = '', btn = '';
@@ -589,7 +668,10 @@ function parseMsg_(m) {
   } else if (t === 'reaction') {
     return null;
   }
-  return { tipo: t, texto: String(texto || '').trim(), media_id: media, btn: btn, referral: m.referral || null };
+  // Lo que WhatsApp no le pasa al bot (una encuesta, un contacto, un mensaje de un tipo nuevo) llega como "unsupported" o con un tipo que no se conoce
+  const noSop = TIPOS_CONOCIDOS.indexOf(t) < 0;
+  const e0 = (m.errors && m.errors[0]) || {};
+  return { tipo: t, texto: String(texto || '').trim(), media_id: media, btn: btn, referral: m.referral || null, noSop: noSop, error: noSop ? [e0.code, e0.title].filter(Boolean).join(' ') : '' };
 }
 
 /* ===================== Lógica del bot ===================== */
@@ -667,10 +749,26 @@ function onInbound_(ctx, m, p) {
   if (p.tipo === 'text') {
     const uo = ultimoOut_(c.wa_id);
     const sinPregunta = !!uo && uo.a === 'bot' && String(uo.t).indexOf('?') < 0;
-    if (sinPregunta && soloCortesia_(p.texto, !CON_BOTONES_RE.test(String(uo.t))) && reaccionCortesia_(c.wa_id, m.id)) return;
+    if (sinPregunta && soloCortesia_(p.texto, !CON_BOTONES_RE.test(String(uo.t))) && reaccionCortesia_(c.wa_id, m.id)) { red_(c.wa_id, 'cortesia', short_(p.texto, 60)); return; }
   }
   if (c.estado === 'humano') {
     if (now - (Number(c.ultima_notif_ts) || 0) > NOTIF_MIN_MS) notify_(ctx, 'Mensaje nuevo', p);
+    return;
+  }
+  // Un sticker no pide nada: antes, con el chat en el bot recibía el menú entero y en la ficha llamaba a la IA (los dos, mensajes cobrados).
+  // Si lo último del bot no preguntaba nada, 👍. Solo sigue de largo si es lo primero que manda (no hay nada reciente del bot): ahí va el menú.
+  if (p.tipo === 'sticker') {
+    const us = ultimoOut_(c.wa_id);
+    if (us || c.estado !== 'bot') {
+      if (us && us.a === 'bot' && String(us.t).indexOf('?') < 0 && !CON_BOTONES_RE.test(String(us.t))) reaccionCortesia_(c.wa_id, m.id);
+      red_(c.wa_id, 'sticker', c.estado);
+      return;
+    }
+  }
+  if (p.noSop) { // no se puede leer: se le pide que lo escriba, una vez cada 6 h (no un menú ni una llamada a la IA por cada uno)
+    red_(c.wa_id, 'no_soportado', p.tipo + (p.error ? ' ' + p.error : ''));
+    const cs = CacheService.getScriptCache();
+    if (!cs.get('nosop_' + c.wa_id)) { cs.put('nosop_' + c.wa_id, '1', 21600); botText_(ctx, txt_('no_soportado')); }
     return;
   }
   if (frustracionRespuesta_(ctx, p)) return;
@@ -748,6 +846,7 @@ function onInbound_(ctx, m, p) {
       const ub = ultimoOut_(c.wa_id);
       if (ahoraNo_(p.texto, !!ub && ub.a === 'bot' && String(ub.t).indexOf('?') < 0)) {
         c.estado = 'bot';
+        red_(c.wa_id, 'ahora_no', short_(p.texto, 80));
         botText_(ctx, txt_('focos_no'));
         return;
       }
@@ -1110,17 +1209,20 @@ function iaFicha_(ctx, modeloForzado) {
   const falta = ['modelo', 'anio', 'motor', 'servicio', 'zona'].filter(function (k) { return !(k === 'motor' && sinMotor_(d.plantilla || c.plantilla)); }).filter(function (k) { return !String(d[k] || '').trim(); });
   if (d.listo && falta.length && !d.derivar) { // no le creemos el "listo" a ciegas: se pide todo lo que falta en un solo mensaje
     d.listo = false;
+    red_(c.wa_id, 'listo_sin_datos', falta.join(', '));
     const partes = falta.map(function (k) { return NOMBRE[k]; });
     resp = 'Me falta ' + (partes.length > 1 ? partes.slice(0, -1).join(', ') + ' y ' + partes[partes.length - 1] : partes[0]) + '.';
   }
   // Con duda sobre el auto, no se deriva sin saber qué trabajo necesita: se lo pregunta antes (el chat le llega a Nico con motivo)
   if (d.derivar && d.duda_auto && !String(d.servicio || '').trim() && String(d.semaforo || '').toLowerCase() !== 'rojo') {
     d.derivar = false;
+    red_(c.wa_id, 'duda_auto', 'sin el trabajo');
     resp = 'Mmm, no me queda claro el modelo, eso te lo confirma Nico. Contame qué trabajo necesitás hacerle.';
   }
   // Auto que no existe (Palio 2010 1.6): la primera vez se le pregunta con opciones, no se deriva. Si ya se le preguntó, recién ahí va a Nico.
   if (d.duda_auto && d.derivar && !dudaAntes && String(d.semaforo || '').toLowerCase() !== 'rojo') {
     d.derivar = false; d.listo = false;
+    red_(c.wa_id, 'duda_auto', 'primera vez');
     if (!/\?/.test(resp)) resp = 'Mmm, no me figura esa combinación de modelo, año y motor. ¿Lo podés chequear en la cédula verde o en el manual?';
   } else if (d.duda_auto && d.derivar && dudaAntes && (!resp || /no me (termina de )?cierra|no me (queda|qued[oó]) claro|no me figura|no existe/i.test(resp))) {
     resp = 'Dale, lo ve Nico directamente y te escribe.'; // ya se le preguntó: no se le repite que no cierra
@@ -1129,7 +1231,7 @@ function iaFicha_(ctx, modeloForzado) {
   const base = (conocimiento_() + ' ' + (cotizDe_(c).texto || '') + ' ' + (sinMotor_(c.plantilla) ? txt_(c.plantilla + '_precio') : '')).replace(/\s/g, ''); // el precio que ya le mandó el bot también vale
   const montos = resp.match(/\$\s?[\d.,]+/g) || [];
   const montoRaro = montos.some(function (m) { return base.indexOf(m.replace(/\s/g, '').replace(/[.,]$/, '')) < 0; });
-  if (montoRaro || (!montos.length && /\bpesos\b|\busd\b|d[oó]lares|\blucas\b/i.test(resp))) return { datos: d, listo: false, derivar: true, respuesta: '' };
+  if (montoRaro || (!montos.length && /\bpesos\b|\busd\b|d[oó]lares|\blucas\b/i.test(resp))) { red_(c.wa_id, 'monto_no_listado', short_(montos.join(' ') || resp, 100)); return { datos: d, listo: false, derivar: true, respuesta: '' }; }
   return { datos: d, listo: !!d.listo, derivar: !!d.derivar, respuesta: resp };
 }
 
@@ -1353,7 +1455,7 @@ function fichaStep_(ctx, p) {
   const turnos = Number(c.ia_turnos) || 0;
   const limiteDia = iaLimiteDia_(c.wa_id);
   const activa = iaActiva_() && !limiteDia;
-  if (activa && turnos < IA_MAX_TURNOS && yaDijo_(p.texto)) { try { recuperarDicho_(c); } catch (e) { console.error('ya dijo: ' + e); } }
+  if (activa && turnos < IA_MAX_TURNOS && yaDijo_(p.texto)) { red_(c.wa_id, 'ya_dijo', short_(p.texto, 80)); try { recuperarDicho_(c); } catch (e) { console.error('ya dijo: ' + e); } }
   const r = (activa && turnos < IA_MAX_TURNOS) ? iaFicha_(ctx) : null;
   if (!r) {
     if (!activa || turnos >= IA_MAX_TURNOS) { // dejamos constancia de por qué no se usó la IA
@@ -1385,6 +1487,10 @@ function fichaStep_(ctx, p) {
     if (pregunta) { r.listo = false; botText_(ctx, txt_('vtv_precio') + '\n\n' + pregunta); return; }
     botText_(ctx, txt_('vtv_precio')); // ya dijo todo en el primer mensaje: el precio y después el cierre de siempre
   }
+  // La IA le dijo que Nico le escribe (o que ya tiene todo) sin marcar listo ni derivar: el chat quedaba en la ficha, a Nico no le llegaba
+  // ningún aviso y el cliente se quedaba esperando. Lo que el bot promete se cumple: el chat pasa a Nico con lo que haya, sin otro mensaje.
+  let prometio = false;
+  if (!r.listo && !r.derivar && promesaSinCierre_(r.respuesta)) { r.derivar = true; prometio = true; red_(c.wa_id, 'promesa_sin_aviso', short_(r.respuesta, 150)); }
   const cierra = r.derivar || r.listo || c.ia_turnos >= IA_MAX_TURNOS;
   if (!cierra) {
     if (r.respuesta) r.respuesta = separarPedido_(r.respuesta);
@@ -1397,6 +1503,7 @@ function fichaStep_(ctx, p) {
     // La IA repite lo último que salió y no pregunta nada (otra despedida): 👍 en vez de otro mensaje cobrado, y el chat vuelve al bot
     if (!r.datos.ofrecer_datos && repiteUltimo_(c.wa_id, r.respuesta) && reaccionCortesia_(c.wa_id, c.ultimo_in_id)) {
       c.estado = 'bot';
+      red_(c.wa_id, 'repite_ultimo', short_(r.respuesta, 100));
       return;
     }
     if (r.datos.ofrecer_datos && r.respuesta) botSalida_(ctx, r.respuesta, true);
@@ -1413,8 +1520,19 @@ function fichaStep_(ctx, p) {
   if (!cotF && !cotizoEnCharla_(c) && !r.derivar && sem !== 'rojo') salen[0] = cierreConPresupuesto_(salen[0]);
   if (r.datos.insumos && sem !== 'rojo' && !cotizoEnCharla_(c) && !yaHabloDomicilio_(c, salen[0])) salen.push(txt_('domicilio')); // al cerrar un trabajo con insumos: el plus del domicilio (si ya salió el precio, ya lo dijo)
   botText_(ctx, salen.join('||')); // los cortos salen juntos en un solo mensaje
-  notify_(ctx, r.derivar ? 'La IA te deriva este chat' : 'Ficha recibida' + (sem === 'rojo' ? ' (ROJO)' : sem === 'amarillo' ? ' (amarillo)' : ''), p);
+  notify_(ctx, prometio ? 'El bot le dijo que le escribís (la ficha no estaba cerrada)' : r.derivar ? 'La IA te deriva este chat' : 'Ficha recibida' + (sem === 'rojo' ? ' (ROJO)' : sem === 'amarillo' ? ' (amarillo)' : ''), p);
   pruebaAviso_(ctx);
+}
+
+/**
+ * La respuesta de la IA promete que Nico se ocupa ("Nico te escribe", "le paso tus datos a Nico", "ya tengo todo") y no pide nada más:
+ * sin pregunta y sin pedido de datos ("pasame", "me falta"). "Pasame el modelo y Nico te arma el presupuesto" no cuenta: sigue juntando datos.
+ */
+const PROMESA_RE = /\bnico (te|le|les|los|las) (va a |va a estar |estar[aá] )?(escrib|contact|respond|contest|llam|habl|confirm|avis|cotiz|pas[aá] |pasa(r|r[aá])? |arm[aá] |arma(r|r[aá])? |mand[aá] |manda(r|r[aá])? )|\b(paso|pasamos|derivo|aviso|avisamos|comento|consulto|pregunto|mando|dejo|hago llegar)( \S+){0,4} (a|con|para) nico\b|\b(te|se) lo (confirma|pasa|dice|cotiza|arma|responde|contesta|resuelve) nico\b|\bya (le )?(avis[eé]|pas[eé])( \S+){0,3} a nico\b|\bya tengo (todo|todos los datos|lo que (necesito|hace falta|hacía falta))\b|\bqued[aá]s? (anotad|agendad)[oa]\b/i;
+const PIDE_DATO_RE = /\b(pas[aá]me|cont[aá]me|dec[ií]me|mand[aá]me|confirm[aá]me|indic[aá]me|necesito (saber|que me)|me falta|me faltar[ií]a|falta(r[ií]a)? saber)\b/i;
+function promesaSinCierre_(respuesta) {
+  const t = String(respuesta || '');
+  return !!t.trim() && !/[?¿]/.test(t) && !PIDE_DATO_RE.test(t) && PROMESA_RE.test(t);
 }
 
 /** Texto del bot: si existe en la hoja "Textos" (clave, texto) usa ese, si no el que viene por defecto. */
@@ -3031,6 +3149,7 @@ function recuperarDicho_(c) {
 }
 
 const FRUSTRA_RE = /no (me )?(entend[eé]s|entiende(s|n)?|entendiste|entendi[oó])|no entiendo nada|no te entiendo|otra vez (lo mismo|me pregunt|me ped)|cu[aá]ntas veces|me (estoy|est[aá]s) (volviendo loc|cansando|enojando)|me cans[eé]|estoy (cansad|harta|harto|podrid)|qu[eé] (complicado|l[ií]o) (es|sos|que)|esto es un desastre|no puedo m[aá]s|\bbasta\b|\bufa+\b|\buff+\b|por favor (ya|basta)|me tiene(s)? (cansad|harta|harto|podrid)|no sirve (este|el) (bot|chat)|(este|el) (bot|chat) no (sirve|funciona|entiende)/i; // nada de "no funciona" o "no sirve" sueltos: en un taller describen la falla del auto
+const MAQUINA_RE = /\b(hablando|hablo|habla|chateando|chateo) con (una |un )?(m[aá]quina|robot|bot|chat ?bot|ia|inteligencia artificial|persona|humano)\b|\b(sos|eres|usted es|vos sos) (una |un )?(m[aá]quina|robot|bot|chat ?bot|ia|inteligencia artificial|persona|humano|contestador)\b|\bme (contesta|responde|atiende|est[aá] (contestando|respondiendo|atendiendo)) (una |un )?(m[aá]quina|robot|bot|chat ?bot|persona|humano)\b|\b(esto )?es (una |un )(robot|bot|chat ?bot|contestador)\b/i;
 const PIDE_NICO_RE = /(quiero|quisiera|puedo|necesito|prefiero|me gustar[ií]a) (hablar|comunicarme|charlar) con (nico|una persona|alguien|un humano|el mec[aá]nico|el due[nñ]o)|p[aá]same con (nico|una persona|alguien)|hablar con (nico|una persona|un humano|alguien de verdad)|una persona (real|de verdad)/i;
 function frustracionActiva_() { return String(prop_('FRUSTRACION') || 'on').toLowerCase() !== 'off'; }
 
@@ -3038,13 +3157,16 @@ function frustracionActiva_() { return String(prop_('FRUSTRACION') || 'on').toLo
 function frustracionOfrecer_(ctx, p) {
   if (!frustracionActiva_() || !p || p.tipo !== 'text' || !p.texto) return false;
   const t = String(p.texto);
-  if (PIDE_NICO_RE.test(t)) { pasarANico_(ctx, p, 'Pidió hablar con vos'); return true; }
+  if (PIDE_NICO_RE.test(t)) { red_(ctx.c.wa_id, 'pide_nico', short_(t, 100)); pasarANico_(ctx, p, 'Pidió hablar con vos'); return true; }
+  // "¿Estoy hablando con una máquina?": no se le ofrece nada ni se sigue con la ficha. Se le dice la verdad y pasa con Nico, en un solo mensaje.
+  if (t.length <= 200 && MAQUINA_RE.test(t)) { red_(ctx.c.wa_id, 'maquina', short_(t, 100)); pasarANico_(ctx, p, 'Preguntó si habla con una máquina', 'soy_asistente'); return true; }
   if (!FRUSTRA_RE.test(t)) return false;
   if (t.length > 300 && (t.match(new RegExp(FRUSTRA_RE.source, 'gi')) || []).length < 2) return false; // un audio largo que cuenta cosas no es frustración por una palabra suelta
   const cache = CacheService.getScriptCache(), wa = ctx.c.wa_id;
   if (cache.get('frus_' + wa)) return false; // ya se le ofreció hace poco: sigue el bot
   cache.put('frus_' + wa, '1', 21600); cache.put('frusp_' + wa, '1', 900);
   logError_(wa, 'frustracion', 'ofrecido', short_(t, 200));
+  red_(wa, 'frustracion', short_(t, 100));
   botButtons_(ctx, txt_('frustracion'), [{ id: 'frus_si', title: 'Sí, con Nico' }, { id: 'frus_no', title: 'No, sigamos' }]);
   return true;
 }
@@ -3070,11 +3192,11 @@ function frustracionRespuesta_(ctx, p) {
 }
 
 /** Le pasa el chat a Nico (como el botón "Hablar con Nico"). */
-function pasarANico_(ctx, p, asunto) {
+function pasarANico_(ctx, p, asunto, clave) {
   const c = ctx.c;
   c.estado = 'humano';
   historialPush_(c, datosIA_(c));
-  botText_(ctx, txt_('nico'));
+  botText_(ctx, txt_(clave || 'nico'));
   notify_(ctx, asunto, p);
   pruebaAviso_(ctx);
 }
