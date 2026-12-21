@@ -43,7 +43,7 @@
  *   humano  atendés vos desde el hub, el bot no contesta
  */
 
-const BOT_VERSION = '3.27.0'; // se ve abriendo la URL pública del bot en una ventana de incógnito
+const BOT_VERSION = '3.28.0'; // se ve abriendo la URL pública del bot en una ventana de incógnito
 const API_VERSION = 'v27.0'; // usá la misma versión que ya te funciona
 const TZ = 'America/Argentina/Buenos_Aires';
 const VENTANA_MS = 24 * 3600 * 1000;      // ventana de atención de WhatsApp
@@ -2041,6 +2041,8 @@ function actualizarTextoMsg_(msgId, texto) {
  * (una pregunta o botones). Una sola vez por charla: aunque el cliente conteste y vuelva a quedar a medias, no se le repite.
  */
 function recordatorios() {
+  try { if (Number(Utilities.formatDate(new Date(), TZ, 'H')) >= aMediasHora_()) consultasAMedias_(false); }
+  catch (e) { console.error('a medias: ' + e); logError_('', 'a_medias', 'error', short_(String(e), 300)); }
   const lock = LockService.getScriptLock();
   if (!lock.tryLock(30000)) return;
   try {
@@ -2071,6 +2073,45 @@ function recordatorios() {
     });
     if (mandados) bump_();
   } finally { lock.releaseLock(); }
+}
+
+/**
+ * Consultas a medias: un mail por día (a las 20 h, A_MEDIAS_HORA) con los chats de hoy que quedaron en la ficha o en la zona sin llegar a vos:
+ * qué dijeron, qué fue lo último y hasta cuándo se les puede escribir sin plantilla. No manda nada por WhatsApp. A_MEDIAS = no lo apaga.
+ * Sale de la vuelta de cada hora (recordatorios), sin disparador propio. consultasAMedias() lo manda a mano desde el editor, aunque ya haya salido.
+ */
+function aMediasHora_() { const v = prop_('A_MEDIAS_HORA'), n = Number(v); return v !== '' && n >= 0 && n <= 23 ? n : 20; }
+function consultasAMedias() { return consultasAMedias_(true); }
+function consultasAMedias_(forzar) {
+  if (/^no$/i.test(prop_('A_MEDIAS'))) return [];
+  const hoy = Utilities.formatDate(new Date(), TZ, 'yyyy-MM-dd');
+  if (!forzar && prop_('A_MEDIAS_DIA') === hoy) return [];
+  if (!forzar) PropertiesService.getScriptProperties().setProperty('A_MEDIAS_DIA', hoy); // se anota antes de mandar: si el mail falla, no se reintenta cada hora
+  const desde = new Date(hoy + 'T00:00:00-03:00').getTime(), now = Date.now();
+  const sh = sheet_('Chats'), n = sh.getLastRow(), lista = [];
+  if (n >= 2) sh.getRange(2, 1, n - 1, H_CHAT.length).getValues().forEach(function (v) {
+    const c = {};
+    H_CHAT.forEach(function (k, j) { c[k] = v[j]; });
+    const inTs = Number(c.ultimo_in_ts) || 0;
+    if (inTs < desde || (c.estado !== 'ficha' && c.estado !== 'zona')) return; // los que ya te llegaron están en "humano"; los que dijeron que no, en "bot"
+    const dijo = resumenFicha_(datosIA_(c)) || String(c.ficha || '').trim() || (c.zona ? 'Zona: ' + c.zona : '');
+    lista.push({ c: c, dijo: dijo, inTs: inTs });
+  });
+  if (!lista.length) return [];
+  lista.sort(function (a, b) { return (b.dijo ? 1 : 0) - (a.dijo ? 1 : 0) || b.inTs - a.inTs; }); // primero los que pasaron algún dato
+  const hub = prop_('HUB_URL');
+  const cuerpo = ['Chats de hoy que quedaron a medias con el bot (no te llegaron como ficha). Si les escribís antes de que cierre la ventana de 24 h, no hace falta plantilla.', ''];
+  lista.forEach(function (x) {
+    const c = x.c, hs = Math.floor((now - x.inTs) / 3600000);
+    cuerpo.push('• ' + (c.nombre || '(sin nombre)') + ' +' + c.wa_id + (c.origen ? ' · ' + c.origen : ''));
+    cuerpo.push('  Dijo: ' + (x.dijo || '(todavía no pasó datos del auto)'));
+    cuerpo.push('  Lo último: ' + short_(c.ultimo_texto, 160));
+    cuerpo.push('  Escribió hace ' + (hs < 1 ? 'menos de 1 h' : hs + ' h') + '. La ventana cierra el ' + Utilities.formatDate(new Date(x.inTs + VENTANA_MS), TZ, 'dd/MM') + ' a las ' + Utilities.formatDate(new Date(x.inTs + VENTANA_MS), TZ, 'HH:mm') + '.');
+    if (hub) cuerpo.push('  ' + linkHub_(hub, c.wa_id));
+    cuerpo.push('');
+  });
+  MailApp.sendEmail(notifyTo_(), 'Bot LubriMóvil: ' + (lista.length === 1 ? '1 consulta quedó a medias hoy' : lista.length + ' consultas quedaron a medias hoy'), cuerpo.join('\n'));
+  return lista.map(function (x) { return x.c.wa_id; });
 }
 
 function logMsg_(o) {
