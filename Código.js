@@ -43,7 +43,7 @@
  *   humano  atendés vos desde el hub, el bot no contesta
  */
 
-const BOT_VERSION = '3.26.0'; // se ve abriendo la URL pública del bot en una ventana de incógnito
+const BOT_VERSION = '3.27.0'; // se ve abriendo la URL pública del bot en una ventana de incógnito
 const API_VERSION = 'v27.0'; // usá la misma versión que ya te funciona
 const TZ = 'America/Argentina/Buenos_Aires';
 const VENTANA_MS = 24 * 3600 * 1000;      // ventana de atención de WhatsApp
@@ -201,8 +201,86 @@ function setup() {
   Logger.log(faltan.length ? 'Faltan propiedades del script: ' + faltan.join(', ') : 'Propiedades del script completas.');
 }
 
+/**
+ * Lee una configuración. Primero las Propiedades del script, que se leen todas juntas una sola vez por ejecución (antes era una lectura por cada prop_).
+ * Si ahí no está, la hoja Config (clave, valor): se cambia sin entrar al editor y no tiene el tope de 50 propiedades. Lo que está en Propiedades manda.
+ * Nunca salen de la hoja: los secretos, HUB_USERS, NOTIFY_EMAIL (PROP_QUEDA_RE) ni lo que escribe el código (PROP_FRESCA_RE, que además se lee siempre en el momento).
+ */
+const PROP_FRESCA_RE = /^(IA_GASTO_|IA_ALERTA_|CH_|EXAMEN_|AN_)|^(VERSION_GUARDADA|FIJADOS|FMT_TEXTO|WA_VENTANA_PRUEBA|ADJ_FOLDER_ID|SHEET_ID|A_MEDIAS_DIA)$/;
+const PROP_QUEDA_RE = /^(WA_TOKEN|VERIFY_TOKEN|ANTHROPIC_KEY|GEMINI_KEY|PHONE_ID|HUB_USERS|NOTIFY_EMAIL|CONFIG_COPIA)$|^CLAVE_/;
+let PROPS_MEMO = null, CONFIG_MEMO = null, CONFIG_LEYENDO = false;
+function propsOlvidar_() { PROPS_MEMO = null; CONFIG_MEMO = null; SS_MEMO = null; }
 function prop_(k, def) { // trim: un espacio pegado de más rompe tokens y claves sin avisar
-  return String(PropertiesService.getScriptProperties().getProperty(k) || def || '').trim();
+  let v = null;
+  if (PROP_FRESCA_RE.test(k)) {
+    try { v = PropertiesService.getScriptProperties().getProperty(k); } catch (e) {}
+    return String(v || def || '').trim();
+  }
+  if (!PROPS_MEMO) { try { PROPS_MEMO = PropertiesService.getScriptProperties().getProperties() || null; } catch (e) { PROPS_MEMO = null; } }
+  if (PROPS_MEMO) v = PROPS_MEMO[k];
+  else { try { v = PropertiesService.getScriptProperties().getProperty(k); } catch (e) {} }
+  if ((v === null || v === undefined || String(v).trim() === '') && !PROP_QUEDA_RE.test(k)) v = configHoja_()[k];
+  return String(v || def || '').trim();
+}
+
+/**
+ * La hoja Config como { clave: valor }. Se guarda 5 minutos en la caché (un cambio en la hoja tarda hasta 5 minutos en valer).
+ * Si la planilla no responde se usa la última copia buena, que queda en la propiedad CONFIG_COPIA: sin eso, una lectura fallida
+ * dejaba todo en los valores por defecto del código por esa ejecución (por ejemplo COTIZAR en "on" con la hoja diciendo "sombra").
+ */
+function configHoja_() {
+  if (CONFIG_MEMO) return CONFIG_MEMO;
+  if (CONFIG_LEYENDO) return {}; // ss_() y la caché no pueden volver a entrar acá
+  CONFIG_LEYENDO = true;
+  let m = null;
+  try {
+    const cache = CacheService.getScriptCache();
+    try { m = JSON.parse(cache.get('config_hoja') || 'null'); } catch (e) { m = null; }
+    if (!m) {
+      const copia = (PROPS_MEMO && PROPS_MEMO.CONFIG_COPIA) || '';
+      try {
+        const leida = {};
+        const sh = ss_().getSheetByName('Config');
+        const n = sh ? sh.getLastRow() : 0;
+        if (n >= 2) sh.getRange(2, 1, n - 1, 2).getValues().forEach(function (r) {
+          const k = String(r[0] || '').trim();
+          if (k && !PROP_QUEDA_RE.test(k) && !PROP_FRESCA_RE.test(k) && String(r[1]).trim() !== '') leida[k] = String(r[1]).trim();
+        });
+        m = leida;
+        const txt = JSON.stringify(m);
+        if (txt !== (copia || '{}')) { try { PropertiesService.getScriptProperties().setProperty('CONFIG_COPIA', txt); } catch (e) {} }
+      } catch (e) {
+        console.error('Config: ' + e);
+        try { m = JSON.parse(copia || '{}'); } catch (x) { m = {}; }
+      }
+      try { cache.put('config_hoja', JSON.stringify(m), 300); } catch (e) {}
+    }
+  } catch (e) { m = m || {}; }
+  CONFIG_LEYENDO = false;
+  CONFIG_MEMO = m;
+  return m;
+}
+
+/**
+ * Correla a mano si te acercás al tope de 50 propiedades: pasa a la hoja Config las que pueden vivir ahí y las saca de Propiedades.
+ * Se quedan en Propiedades los secretos, HUB_USERS, NOTIFY_EMAIL, PHONE_ID y lo que escribe el código. El valor que valía (el de Propiedades) es el que queda en la hoja.
+ */
+function propiedadesAConfig() {
+  const sp = PropertiesService.getScriptProperties(), todas = sp.getProperties();
+  const sh = sheet_('Config'), n = sh.getLastRow(), fila = {};
+  if (n >= 2) sh.getRange(2, 1, n - 1, 1).getValues().forEach(function (r, i) { const k = String(r[0] || '').trim(); if (k) fila[k] = i + 2; });
+  const pasadas = [];
+  Object.keys(todas).sort().forEach(function (k) {
+    if (PROP_QUEDA_RE.test(k) || PROP_FRESCA_RE.test(k) || String(todas[k]).trim() === '') return;
+    if (fila[k]) sh.getRange(fila[k], 2).setNumberFormat('@').setValue(sinFormula_(String(todas[k])));
+    else sh.appendRow([k, sinFormula_(String(todas[k])), '']);
+    sp.deleteProperty(k);
+    pasadas.push(k);
+  });
+  try { CacheService.getScriptCache().remove('config_hoja'); } catch (e) {}
+  propsOlvidar_();
+  Logger.log(pasadas.length ? 'Pasaron a la hoja Config: ' + pasadas.join(', ') : 'No había nada para pasar.');
+  return pasadas;
 }
 
 /** Instala el disparador del recordatorio (cada hora). Ejecutala una vez a mano. */
@@ -213,10 +291,12 @@ function instalarDisparadores() {
   Logger.log('Disparadores instalados: recordatorios (cada hora) y colaWebhook (cada minuto).');
 }
 
+let SS_MEMO = null; // la planilla se abre una sola vez por ejecución (antes, una propiedad leída y un openById por cada sheet_)
 function ss_() {
+  if (SS_MEMO) return SS_MEMO;
   const sp = PropertiesService.getScriptProperties();
   const id = sp.getProperty('SHEET_ID');
-  if (id) return SpreadsheetApp.openById(id);
+  if (id) return (SS_MEMO = SpreadsheetApp.openById(id));
   const ss = SpreadsheetApp.create('Hub LubriMóvil (mensajes)');
   sp.setProperty('SHEET_ID', ss.getId());
   initSheets_(ss);
@@ -299,6 +379,13 @@ function initSheets_(ss) {
     rd.setFrozenRows(1);
   }
   rd.getRange(1, 1, 1, H_REDES.length).setValues([H_REDES]).setFontWeight('bold');
+  let cf = ss.getSheetByName('Config'); // configuración que no es secreta: la lee prop_ cuando la clave no está en Propiedades
+  if (!cf) {
+    cf = ss.insertSheet('Config');
+    cf.getRange('A:B').setNumberFormat('@');
+    cf.getRange(1, 1, 1, 3).setValues([['clave', 'valor', 'qué hace']]).setFontWeight('bold');
+    cf.setFrozenRows(1);
+  }
   const extra = ss.getSheetByName('Hoja 1') || ss.getSheetByName('Sheet1');
   if (extra && ss.getSheets().length > 1) ss.deleteSheet(extra);
   return ss;
@@ -957,6 +1044,16 @@ function infoAnuncio_(ref) {
 
 function gastoKey_() { return 'IA_GASTO_' + Utilities.formatDate(new Date(), TZ, 'yyyyMM'); }
 function gastoMes_() { return Number(prop_(gastoKey_(), '0')) || 0; }
+/**
+ * Suma un gasto de IA. aparte = true: exámenes y análisis, que quedan en IA_GASTO_EXTRA_<mes> y no cuentan para el tope del mes.
+ * El tope es el gasto de los chats: en el bot de AdriAngel un examen llevó el contador al tope y la IA se apagó para los pacientes.
+ */
+function gastoSumar_(usd, aparte) {
+  const sp = PropertiesService.getScriptProperties();
+  const k = aparte ? 'IA_GASTO_EXTRA_' + Utilities.formatDate(new Date(), TZ, 'yyyyMM') : gastoKey_();
+  sp.setProperty(k, String((Number(sp.getProperty(k)) || 0) + (Number(usd) || 0)));
+}
+function gastoAparte_(wa) { return /^(analisis|examen|metricas)/.test(String(wa || '')); }
 function iaActiva_() {
   if (!prop_('ANTHROPIC_KEY')) return false;
   const tope = topeMes_();
@@ -1089,7 +1186,7 @@ function iaLlamar_(wa, mod, system, tools, msgs, maxTokens, rol) {
   const usd = (tin * mod.usd_in + tcw * (mod.usd_cw || mod.usd_in) + tcr * (mod.usd_cr || mod.usd_in) + tout * mod.usd_out) / 1e6;
   const tool = body && body.content ? body.content.filter(function (b) { return b.type === 'tool_use'; })[0] : null;
   try {
-    PropertiesService.getScriptProperties().setProperty(gastoKey_(), String(gastoMes_() + usd));
+    gastoSumar_(usd, gastoAparte_(wa));
     chequearTope_();
     if (!tool) detalle = short_('HTTP ' + res.getResponseCode() + ' stop=' + (body && body.stop_reason) + ' tipos=' + (body && body.content ? body.content.map(function (b) { return b.type; }).join(',') : '?') + ' ' + (body && body.error ? JSON.stringify(body.error) : ''), 300);
     sheet_('IA').appendRow([Date.now(), String(wa), tin, tout, usd, tool ? 'ok' : 'error', detalle, mod.id, (body && body.model) || '', tcr, tcw, rol || '', fechaIA_(), ultimoCliente_(msgs)].map(sinFormula_));
@@ -2456,7 +2553,7 @@ function registrarGemini_(wa, modelo, body, ok, rol, texto, res) {
   const tin = Number(u.promptTokenCount) || 0, tout = (Number(u.candidatesTokenCount) || 0) + (Number(u.thoughtsTokenCount) || 0);
   const usd = (tin * AUDIO_USD_IN + tout * AUDIO_USD_OUT) / 1e6;
   try {
-    PropertiesService.getScriptProperties().setProperty(gastoKey_(), String(gastoMes_() + usd));
+    gastoSumar_(usd);
     sheet_('IA').appendRow([Date.now(), String(wa), tin, tout, usd, ok ? 'ok' : 'error',
       ok ? '' : short_('HTTP ' + (res ? res.getResponseCode() + ' ' + res.getContentText() : '?'), 300), modelo, modelo, '', '', rol, fechaIA_(), short_(texto, 120)].map(sinFormula_));
   } catch (e) {}

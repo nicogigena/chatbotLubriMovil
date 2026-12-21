@@ -173,7 +173,7 @@ function examenAutos() {
           [difieren ? 'REVISAR' : ''], M.map(function (x) { return x.gen; }), M.map(function (x) { return x.usd; })));
     });
     sh.getRange(sh.getLastRow() + 1, 1, filas.length, filas[0].length).setValues(filas);
-    try { props.setProperty(gastoKey_(), String(gastoMes_() + gasto)); } catch (e) {}
+    try { gastoSumar_(gasto, true); } catch (x) {} // los exámenes no cuentan para el tope del mes: ese es el gasto de los chats
     pos += lote.length;
     props.setProperty('EXAMEN_POS', String(pos));
   }

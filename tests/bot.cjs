@@ -174,6 +174,8 @@ function crear(opts) {
   b.ctx = ctx;
   /** Corre código dentro del bot: b.R('soloCortesia_("ok")'). */
   b.R = function (codigo) { return vm.runInContext(codigo, ctx); };
+  /** Empieza una ejecución nueva: en Apps Script las variables globales (la memoria de las propiedades) arrancan de cero cada vez. */
+  b.ejecucion = function () { vm.runInContext('typeof propsOlvidar_ === "function" && propsOlvidar_()', ctx); };
   /** Llama a una función del bot con argumentos de la prueba: b.F('ahoraNo_', 'por ahora no', true). */
   b.F = function (nombre) { ctx.__a = Array.prototype.slice.call(arguments, 1); return vm.runInContext(nombre + '.apply(null, __a)', ctx); };
 
@@ -203,6 +205,7 @@ function crear(opts) {
     if (o.referral) m.referral = o.referral;
     const body = { entry: [{ changes: [{ value: { metadata: { phone_number_id: props.PHONE_ID }, contacts: [{ wa_id: String(wa), profile: { name: o.nombre || 'Cliente de Prueba' } }], messages: [m] } }] }] };
     b.ultimoId = m.id;
+    b.ejecucion();
     const antes = b.enviados.length;
     ctx.__e = { postData: { contents: JSON.stringify(body) }, parameter: { k: props.CLAVE_WEBHOOK || '' } };
     vm.runInContext('doPost(__e)', ctx);

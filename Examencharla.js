@@ -435,7 +435,7 @@ function charlaCorrer() {
         quien, Math.round(usd * 100000) / 100000, seg]);
     });
     if (filas.length) sh.getRange(sh.getLastRow() + 1, 1, filas.length, 14).setValues(filas);
-    try { props.setProperty(gastoKey_(), String(gastoMes_() + gasto)); } catch (x) {}
+    try { gastoSumar_(gasto, true); } catch (x) {} // los exámenes no cuentan para el tope del mes: ese es el gasto de los chats
     props.setProperty('CH_POS', String(pos)); props.setProperty('CH_REINT', JSON.stringify(reint));
   }
   props.setProperty('CH_FIN', '1');
