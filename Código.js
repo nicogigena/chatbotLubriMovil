@@ -43,7 +43,7 @@
  *   humano  atendés vos desde el hub, el bot no contesta
  */
 
-const BOT_VERSION = '3.29.0'; // se ve abriendo la URL pública del bot en una ventana de incógnito
+const BOT_VERSION = '3.30.0'; // se ve abriendo la URL pública del bot en una ventana de incógnito
 const API_VERSION = 'v27.0'; // usá la misma versión que ya te funciona
 const TZ = 'America/Argentina/Buenos_Aires';
 const VENTANA_MS = 24 * 3600 * 1000;      // ventana de atención de WhatsApp
@@ -1265,6 +1265,20 @@ function iaHistorial_(wa, desde) {
   return m;
 }
 
+/**
+ * La herramienta que se le pasa a la IA. Con IA_REQUERIDOS = si, los datos que el código necesita son obligatorios (pueden ir vacíos).
+ * Lección del bot de AdriAngel: Haiku omite los campos opcionales y parece que "no entendió". Acá el código ya arrastra lo dicho en turnos
+ * anteriores, así que va apagado: antes de prenderlo, corré charlaExamen con la llave en si y en no y compará (el examen usa esta misma función).
+ */
+const IA_REQUERIDOS = ['modelo', 'anio', 'motor', 'servicio', 'zona', 'semaforo', 'plantilla', 'listo', 'derivar', 'respuesta'];
+function iaTool_() {
+  if (!/^si$/i.test(prop_('IA_REQUERIDOS'))) return IA_TOOL;
+  const t = JSON.parse(JSON.stringify(IA_TOOL));
+  t.input_schema.required = IA_REQUERIDOS;
+  t.description += ' Completá siempre modelo, anio, motor, servicio, zona, semaforo y plantilla: lo que el cliente no dijo va vacío, sin adivinar.';
+  return t;
+}
+
 /** Llama a la IA con el historial. Devuelve {datos, listo, derivar, respuesta} o null si algo falla. modeloForzado: para el turno del auto. */
 function iaFicha_(ctx, modeloForzado) {
   const c = ctx.c;
@@ -1272,8 +1286,8 @@ function iaFicha_(ctx, modeloForzado) {
   if (!msgs.length || msgs[msgs.length - 1].role !== 'user') return null;
   const system = systemIA_(c, !modeloForzado); // el turno de Opus es uno por charla: cachearlo costaría más
   if (!system) return null;
-  let d = iaLlamar_(c.wa_id, modeloForzado || iaModelo_(), system, [IA_TOOL], msgs, IA_MAX_TOKENS, modeloForzado ? 'turno del auto' : 'conversación');
-  if (!d && !modeloForzado && iaRespaldo_()) d = iaLlamar_(c.wa_id, iaRespaldo_(), system, [IA_TOOL], msgs, IA_MAX_TOKENS, 'respaldo'); // Anthropic saturado o caído: otro modelo antes de pasártelo
+  let d = iaLlamar_(c.wa_id, modeloForzado || iaModelo_(), system, [iaTool_()], msgs, IA_MAX_TOKENS, modeloForzado ? 'turno del auto' : 'conversación');
+  if (!d && !modeloForzado && iaRespaldo_()) d = iaLlamar_(c.wa_id, iaRespaldo_(), system, [iaTool_()], msgs, IA_MAX_TOKENS, 'respaldo'); // Anthropic saturado o caído: otro modelo antes de pasártelo
   if (!d) return null;
   // Un motor propuesto por la IA y no confirmado ("1.6 nafta (a confirmar)") no cuenta como dicho: si no, no lo vuelve a pedir y cierra sin él.
   // "sin confirmar" sí cuenta: es el cliente diciendo que no lo sabe, y no hay que insistir.
@@ -2208,16 +2222,18 @@ function hubMessages(wa) {
       }
     });
   }
-  marcarLeido_(wa);
-  return { msgs: msgs, desde: last >= 2 ? Math.max(2, last - MAX_FILAS_LECTURA + 1) : 2 };
+  // Si el bot está contestando a otro (tiene el candado), no se pudo marcar como leído: el hub vuelve a probar en unos segundos.
+  // Antes se rendía en silencio y el chat seguía "sin leer" en la planilla (y podía salir el mail de "sin respuesta" por algo ya leído).
+  const leido = marcarLeido_(wa);
+  return { msgs: msgs, desde: last >= 2 ? Math.max(2, last - MAX_FILAS_LECTURA + 1) : 2, reintentar: leido === false };
 }
 
 function marcarLeido_(wa) {
   // Primero se mira sin lock: casi siempre no hay nada que marcar, y así el hub no hace fila detrás de los envíos y los webhooks
   const f0 = chatRow_(wa);
-  if (!f0 || !(Number(readChat_(f0.sh, f0.row).no_leidos) > 0)) return;
+  if (!f0 || !(Number(readChat_(f0.sh, f0.row).no_leidos) > 0)) return true;
   const lock = LockService.getScriptLock();
-  if (!lock.tryLock(10000)) return; // si está ocupado, se marca en la próxima lectura
+  if (!lock.tryLock(10000)) return false; // ocupado: devuelve false y el hub reintenta
   try {
     const f = chatRow_(wa);
     if (!f) return;
@@ -2717,6 +2733,40 @@ function hubSendPdf(wa, b64, nombre, texto) {
   if (bytes.length > 15 * 1024 * 1024) return { ok: false, error: 'El PDF es muy pesado (máximo 15 MB desde el hub).' };
   if (String.fromCharCode(bytes[0] & 255, bytes[1] & 255, bytes[2] & 255, bytes[3] & 255) !== '%PDF') return { ok: false, error: 'Ese archivo no es un PDF.' };
   return enviarMediaNico_(wa, bytes, 'application/pdf', nombre, 'pdf_' + nombre, '📄 ' + nombre + (texto ? '\n' + texto : ''), 'el PDF',
+    function (id) { const d = { id: id, filename: nombre }; if (texto) d.caption = texto; return { type: 'document', document: d }; });
+}
+
+/**
+ * Hub: manda una foto (JPG o PNG) o un archivo (PDF, Word, Excel), con texto opcional como pie. El 📎 del hub usa esta; hubSendPdf queda
+ * por si la implementación del hub es más vieja que el código. Las fotos de otro formato (heic, webp) o muy pesadas el hub las pasa a JPG antes.
+ * Topes: 5 MB las fotos (el de WhatsApp) y 15 MB los archivos (viajan del navegador a Apps Script). Cada adjunto es un mensaje cobrado, como un texto.
+ */
+const FOTO_WA = { 'image/jpeg': 'jpg', 'image/png': 'png' };
+const DOC_WA = { pdf: 'application/pdf', doc: 'application/msword', docx: 'application/vnd.openxmlformats-officedocument.wordprocessingml.document',
+  xls: 'application/vnd.ms-excel', xlsx: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet' };
+function hubSendArchivo(wa, b64, nombre, mime, texto) {
+  assertOwner_();
+  mime = String(mime || '').split(';')[0].trim().toLowerCase();
+  nombre = String(nombre || '').replace(/[\\/:*?"<>|\r\n]/g, '').trim().slice(0, 120);
+  texto = String(texto || '').trim().slice(0, 1000);
+  let bytes;
+  try { bytes = Utilities.base64Decode(String(b64 || '')); } catch (e) { return { ok: false, error: 'El archivo llegó dañado.' }; }
+  if (!bytes.length) return { ok: false, error: 'El archivo está vacío.' };
+  const firma = [0, 1, 2, 3].map(function (i) { return bytes[i] & 255; });
+  if (FOTO_WA[mime]) {
+    if (bytes.length > 5 * 1024 * 1024) return { ok: false, error: 'La foto es muy pesada (WhatsApp acepta hasta 5 MB).' };
+    const esJpg = firma[0] === 0xFF && firma[1] === 0xD8, esPng = firma[0] === 0x89 && firma[1] === 0x50 && firma[2] === 0x4E && firma[3] === 0x47;
+    if (!(mime === 'image/jpeg' ? esJpg : esPng)) return { ok: false, error: 'Ese archivo no es una foto JPG o PNG.' };
+    return enviarMediaNico_(wa, bytes, mime, 'foto.' + FOTO_WA[mime], 'foto_' + (nombre || 'foto.' + FOTO_WA[mime]), '📷 Foto' + (texto ? '\n' + texto : ''), 'la foto',
+      function (id) { const d = { id: id }; if (texto) d.caption = texto; return { type: 'image', image: d }; });
+  }
+  const ext = ((nombre.match(/\.([a-z0-9]+)$/i) || [])[1] || '').toLowerCase();
+  if (!DOC_WA[ext]) return { ok: false, error: 'Desde el hub se pueden mandar fotos (JPG o PNG), PDF y archivos de Word o Excel.' };
+  if (bytes.length > 15 * 1024 * 1024) return { ok: false, error: 'El archivo es muy pesado (máximo 15 MB desde el hub).' };
+  const cab = String.fromCharCode(firma[0], firma[1], firma[2], firma[3]);
+  const bien = ext === 'pdf' ? cab === '%PDF' : (ext === 'docx' || ext === 'xlsx') ? cab.slice(0, 2) === 'PK' : (firma[0] === 0xD0 && firma[1] === 0xCF);
+  if (!bien) return { ok: false, error: 'El archivo no parece un ' + ext.toUpperCase() + ' (puede estar dañado o tener mal la extensión).' };
+  return enviarMediaNico_(wa, bytes, DOC_WA[ext], nombre, 'doc_' + nombre, '📄 ' + nombre + (texto ? '\n' + texto : ''), 'el archivo',
     function (id) { const d = { id: id, filename: nombre }; if (texto) d.caption = texto; return { type: 'document', document: d }; });
 }
 

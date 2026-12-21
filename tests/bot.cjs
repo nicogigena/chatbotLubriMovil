@@ -89,7 +89,7 @@ function hojaNueva(nombre) {
  */
 function crear(opts) {
   opts = opts || {};
-  const b = { enviados: [], mails: [], ia: [], iaPedidos: [], gemini: [], logs: [], disparadores: [], dormido: 0 };
+  const b = { enviados: [], mails: [], ia: [], iaPedidos: [], gemini: [], logs: [], disparadores: [], subidos: [], dormido: 0 };
   let desfase = (opts.ahora || Date.parse('2026-03-10T13:00:00Z')) - Date.now(); // por defecto, un martes a las 10 de la mañana en Bahía
   class Fecha extends Date {
     constructor() { if (arguments.length === 0) super(Date.now() + desfase); else super(...arguments); }
@@ -128,6 +128,7 @@ function crear(opts) {
       b.enviados.push(pl);
       return responder(200, { messages: [{ id: 'wamid.SALE' + (++nOut) }] });
     }
+    if (/graph\.facebook\.com/.test(url) && /\/media$/.test(url)) { b.subidos.push(o.payload || {}); return responder(200, { id: 'media-subida-' + b.subidos.length }); }
     if (/api\.anthropic\.com/.test(url)) {
       b.iaPedidos.push(pl);
       const r = b.ia.shift();

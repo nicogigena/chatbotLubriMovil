@@ -127,6 +127,8 @@
   #docbox{display:none;border:1px solid var(--line);border-radius:10px;padding:8px 10px;margin-bottom:6px;background:#fff}
   #docbox .t{font-weight:600;font-size:13.5px;margin-bottom:2px;overflow-wrap:anywhere}
   #docbox .d{font-size:12px;color:var(--muted);margin-bottom:6px}
+  #docPrev{display:none;max-width:140px;max-height:140px;border-radius:8px;border:1px solid var(--line);margin:4px 0}
+  #guardando{display:none;position:fixed;top:6px;left:50%;transform:translateX(-50%);z-index:60;background:#1f2a33;color:#fff;font-size:12px;padding:3px 10px;border-radius:999px;pointer-events:none;opacity:.9}
   #audiobox{display:none;border:1px solid var(--line);border-radius:10px;padding:8px 10px;margin-bottom:6px;background:#fff}
   #audiobox .t{font-size:12.5px;color:var(--muted);margin-bottom:4px}
   #audiobox audio{width:100%;max-width:420px;display:block;margin-bottom:6px}
@@ -205,6 +207,7 @@
       <button class="iconbtn" id="reload" title="Actualizar">&#x21bb;</button>
     </div>
     <div id="conn">Sin conexión con el servidor. Reintentando…</div>
+    <div id="guardando">Guardando…</div>
     <input id="search" type="search" placeholder="Buscar chat o número" autocomplete="off">
     <div class="tabs">
       <button class="tab on" data-f="all">Todos</button>
@@ -251,8 +254,9 @@
           <div id="dictInfo"></div>
           <div id="docbox">
             <div class="t" id="docT"></div>
-            <div class="d">Lo que escribas en la caja de texto va como mensaje del PDF.</div>
-            <div class="fila"><button class="btn primary" id="docEnviar" type="button">Enviar PDF</button> <button class="btn" id="docX" type="button">Cancelar</button> <button class="btn" id="docOtro" type="button">Elegir otro</button></div>
+            <img id="docPrev" alt="">
+            <div class="d">Lo que escribas en la caja de texto va como mensaje de la foto o del archivo.</div>
+            <div class="fila"><button class="btn primary" id="docEnviar" type="button">Enviar archivo</button> <button class="btn" id="docX" type="button">Cancelar</button> <button class="btn" id="docOtro" type="button">Elegir otro</button></div>
           </div>
           <div id="audiobox">
             <div class="t" id="audioT">Audio para mandar</div>
@@ -271,11 +275,11 @@
             <button class="btn icono" id="pulir" type="button" title="Pulir con la IA (no envía nada)">✨</button>
             <button class="btn icono" id="prog" type="button" title="Programar para más tarde">⏰</button>
             <button class="btn icono" id="grabAudio" type="button" title="Grabar un audio para mandarle (o subir uno)">🎙️</button>
-            <button class="btn icono" id="adjPdf" type="button" title="Mandar un PDF">📎</button>
+            <button class="btn icono" id="adjPdf" type="button" title="Mandar una foto o un archivo (PDF, Word, Excel)">📎</button>
             <button class="btn primary" id="send">Enviar</button>
           </div>
           <input type="file" id="archivoAudio" accept="audio/*" style="display:none">
-          <input type="file" id="archivoPdf" accept="application/pdf,.pdf" style="display:none">
+          <input type="file" id="archivoPdf" accept="image/*,application/pdf,.pdf,.doc,.docx,.xls,.xlsx" style="display:none">
           <input type="file" id="archivoEnviar" accept="audio/mpeg,audio/mp4,audio/x-m4a,audio/ogg,audio/aac,audio/webm,.mp3,.m4a,.ogg,.opus,.aac,.webm" style="display:none">
         </div>
       </div>
@@ -334,9 +338,21 @@
   function fail(){ showConn(true); }
 
   /* ---------- lista ---------- */
+  /** Lo que se tocó y el servidor todavía no confirmó: una lista vieja que llega no lo deshace. */
+  var EST_PEND = {}, LEIDO_PEND = {};
+  function aplicarPend(c){
+    var wa = c.wa_id;
+    if (EST_PEND[wa] !== undefined){ if (c.estado === EST_PEND[wa] && !PEND['estado ' + wa]) delete EST_PEND[wa]; else c.estado = EST_PEND[wa]; }
+    if (LEIDO_PEND[wa] !== undefined){ // abierto en el hub: el punto verde vuelve solo si el cliente escribió algo nuevo
+      if (!(c.no_leidos > 0) || (Number(c.ultimo_in_ts) || 0) > LEIDO_PEND[wa]) delete LEIDO_PEND[wa];
+      else c.no_leidos = 0;
+    }
+  }
   function renderChats(list){
     showConn(false);
+    var delServidor = list !== chats; // una lista que llega del servidor (no un redibujo de la que ya está): ahí se aplica lo pendiente
     chats = list || [];
+    if (delServidor) chats.forEach(aplicarPend);
     var box = $('chats'); box.innerHTML = '';
     var qq = q.toLowerCase();
     var vis = chats.filter(function(c){
@@ -389,9 +405,8 @@
     var nuevo = !fijadoDe(c), wa = c.wa_id;
     FIJ_PEND[wa] = nuevo;
     renderFijar(); renderChats(chats);
-    run().withSuccessHandler(function(r){
-      if (!r || !r.ok){ delete FIJ_PEND[wa]; showErr((r && r.error) || 'No se pudo fijar el chat.'); renderFijar(); renderChats(chats); return; }
-    }).withFailureHandler(function(){ delete FIJ_PEND[wa]; showErr('No se pudo fijar el chat: revisá la conexión.'); renderFijar(); renderChats(chats); }).hubFijar(wa, nuevo);
+    deFondo('fijar ' + wa, function(ok, mal){ run().withSuccessHandler(ok).withFailureHandler(mal).hubFijar(wa, nuevo); },
+      function(msg){ delete FIJ_PEND[wa]; showErr('No se pudo fijar el chat' + (msg ? ': ' + msg : '') + '.'); renderFijar(); renderChats(chats); }, true);
   };
 
   function etiquetaDe(c){
@@ -409,9 +424,10 @@
     $('cs').textContent = '+' + c.wa_id + ' · ' + estadoLabel(c.estado).toLowerCase() + ' · ' + win + (c.zona ? ' · zona: ' + c.zona : '') + (c.origen ? ' · ' + c.origen : '');
     renderFijar();
     var fb = $('fichabar'); fb.textContent = c.ficha ? 'Ficha: ' + c.ficha : ''; fb.style.display = c.ficha ? '' : 'none'; fb.classList.remove('abierta');
-    var t = $('toggle');
+    var t = $('toggle'), guardandoEst = !!PEND['estado ' + c.wa_id];
     if (c.estado === 'humano'){ t.textContent = 'Devolver al bot'; t.className = 'btn'; }
     else { t.textContent = 'Tomar el chat'; t.className = 'btn primary'; }
+    t.disabled = guardandoEst; if (guardandoEst) t.textContent += ' ⏳';
     $('responder').style.display = c.estado === 'humano' && c.ventana_ms > 0 ? '' : 'none';
     pintarEtiq(c);
     $('wa').href = 'https://wa.me/' + c.wa_id;
@@ -697,17 +713,21 @@
     $('err').style.display = 'none';
     $('resbox').style.display = 'none'; $('aChk').checked = true; $('aMsg').value = '';
     $('progbox').style.display = 'none'; $('sugerido').style.display = 'none'; reacAbierta = '';
-    var c = chatInfo(); if (c){ c.no_leidos = 0; }
+    var c = chatInfo(); if (c){ if (c.no_leidos > 0) LEIDO_PEND[wa] = Number(c.ultimo_in_ts) || 0; c.no_leidos = 0; }
     renderChats(chats); renderHead();
+    leerIntentos = 0;
     loadMessages();
     setTimeout(function(){ $('txt').focus(); }, 50);
   }
 
+  var leerIntentos = 0;
   function loadMessages(){
     if (!cur) return;
     var wa = cur;
     run().withSuccessHandler(function(r){
       if (wa !== cur) return;
+      // el servidor no pudo marcar el chat como leído (el bot estaba contestando a otro): se vuelve a probar, hasta 3 veces
+      if (r && r.reintentar && leerIntentos++ < 3) setTimeout(function(){ if (wa === cur) loadMessages(); }, 4000);
       if (!VIEJOS[wa]) DESDE[wa] = (r && r.desde) || 2;
       renderMessages({ msgs: (VIEJOS[wa] || []).concat((r && r.msgs) || []) });
     }).withFailureHandler(fail).hubMessages(wa);
@@ -739,6 +759,30 @@
       if (v !== ver){ ver = v; refresh(); }
     }).withFailureHandler(fail).hubVersion();
   }
+
+  /* ---------- acciones de fondo ----------
+   * Lo que se toca cambia en pantalla al instante y el servidor lo hace de fondo. Mientras tanto arriba dice "Guardando…" y el navegador pregunta
+   * antes de cerrar la pestaña. clave = acción + chat: hay una sola a la vez por clave, y si se toca de nuevo mientras sale, la última queda en espera.
+   * Si el servidor dice que no, o no hay conexión, se llama a alFallar (que deshace lo que se mostró y avisa). Con reintenta = true se prueba una vez más
+   * ante un corte: solo para lo que no duplica nada (etiqueta, estado, fijar). Lo que manda mensajes no se reintenta nunca. */
+  var PEND = {}, PEND_SIG = {};
+  function pintarGuardando(){ $('guardando').style.display = Object.keys(PEND).length ? 'block' : 'none'; }
+  function deFondo(clave, llamar, alFallar, reintenta, alTerminar){
+    if (PEND[clave]){ PEND_SIG[clave] = [clave, llamar, alFallar, reintenta, alTerminar]; return; }
+    PEND[clave] = 1; pintarGuardando();
+    var intento = 0;
+    var fin = function(){
+      delete PEND[clave]; pintarGuardando();
+      if (alTerminar) alTerminar();
+      var s = PEND_SIG[clave]; if (s){ delete PEND_SIG[clave]; deFondo.apply(null, s); }
+    };
+    var ir = function(){
+      llamar(function(r){ var mal = !r || r.ok === false; fin(); if (mal) alFallar((r && r.error) || ''); },
+             function(){ if (reintenta && intento++ < 1){ setTimeout(ir, 1500); return; } fin(); alFallar('revisá la conexión'); });
+    };
+    ir();
+  }
+  window.addEventListener('beforeunload', function(e){ if (Object.keys(PEND).length || sending){ e.preventDefault(); e.returnValue = ''; } });
 
   /* ---------- acciones ---------- */
   function showErr(t){ var e = $('err'); e.textContent = t; e.style.display = t ? 'block' : 'none'; }
@@ -805,10 +849,18 @@
   });
   $('toggle').onclick = function(){
     var c = chatInfo(); if (!c) return;
-    var nuevo = c.estado === 'humano' ? 'bot' : 'humano';
-    $('toggle').disabled = true;
-    run().withSuccessHandler(function(){ $('toggle').disabled = false; c.estado = nuevo; renderHead(); renderChats(chats); refresh(); })
-      .withFailureHandler(function(){ $('toggle').disabled = false; fail(); }).hubSetEstado(c.wa_id, nuevo);
+    var wa = c.wa_id, antes = c.estado, nuevo = antes === 'humano' ? 'bot' : 'humano';
+    if (PEND['estado ' + wa]) return; // el botón ya está trabado con ⏳ hasta que el servidor conteste
+    EST_PEND[wa] = nuevo; c.estado = nuevo; showErr('');
+    renderChats(chats);
+    deFondo('estado ' + wa, function(ok, mal){ run().withSuccessHandler(ok).withFailureHandler(mal).hubSetEstado(wa, nuevo); },
+      function(msg){
+        delete EST_PEND[wa];
+        var x = chats.filter(function(k){ return k.wa_id === wa; })[0]; if (x) x.estado = antes;
+        renderChats(chats); if (wa === cur) renderHead();
+        showErr('No se pudo ' + (nuevo === 'humano' ? 'tomar el chat' : 'devolver el chat al bot') + (msg ? ': ' + msg : '') + '.');
+      }, true, function(){ if (wa === cur) renderHead(); });
+    renderHead();
   };
 
   function loadQuick(){
@@ -1076,9 +1128,16 @@
     fr.readAsDataURL(AU.blob);
   };
 
-  /* ---------- PDF: elegir, revisar y mandar (el texto de la caja va como mensaje del PDF) ---------- */
-  var DOC = { file: null, wa: null };
-  function docCerrar(){ DOC.file = null; DOC.wa = null; $('docbox').style.display = 'none'; $('docEnviar').disabled = false; $('docEnviar').textContent = 'Enviar PDF'; }
+  /* ---------- Fotos y archivos: elegir, revisar y mandar (el texto de la caja va como pie) ----------
+   * Fotos JPG o PNG de hasta 4,5 MB van como están; las de otro formato (webp, heic) o más pesadas se pasan a JPG acá, en el navegador.
+   * Archivos: PDF, Word y Excel, hasta 15 MB. */
+  var DOC = { file: null, wa: null, nombre: '', mime: '' };
+  var DOC_MIME = { pdf: 'application/pdf', doc: 'application/msword', docx: 'application/vnd.openxmlformats-officedocument.wordprocessingml.document', xls: 'application/vnd.ms-excel', xlsx: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet' };
+  function docCerrar(){
+    DOC.file = null; DOC.wa = null; DOC.nombre = ''; DOC.mime = '';
+    var pv = $('docPrev'); if (pv.src && pv.src.indexOf('blob:') === 0){ try { URL.revokeObjectURL(pv.src); } catch (x) {} } pv.removeAttribute('src'); pv.style.display = 'none';
+    $('docbox').style.display = 'none'; $('docEnviar').disabled = false; $('docEnviar').textContent = 'Enviar archivo';
+  }
   $('adjPdf').onclick = function(){
     if (!cur) return;
     var c = chatInfo(); if (c && !(c.ventana_ms > 0)){ showErr('Pasaron más de 24 h desde su último mensaje: WhatsApp no deja mandar archivos hasta que responda el aviso.'); return; }
@@ -1086,33 +1145,63 @@
   };
   $('docOtro').onclick = function(){ $('archivoPdf').click(); };
   $('docX').onclick = docCerrar;
+  function pesoTxt(n){ return n < 1024 * 1024 ? Math.max(1, Math.round(n / 1024)) + ' KB' : (n / 1048576).toFixed(1).replace('.', ',') + ' MB'; }
+  /** Deja la foto lista para WhatsApp: cb(error, blob, nombre). */
+  function prepararFoto(f, cb){
+    if ((f.type === 'image/jpeg' || f.type === 'image/png') && f.size <= 4.5 * 1024 * 1024){ cb('', f, f.name); return; }
+    var url = URL.createObjectURL(f), img = new Image();
+    img.onload = function(){
+      var max = 2048, k = Math.min(1, max / Math.max(img.naturalWidth, img.naturalHeight));
+      var cv = document.createElement('canvas'); cv.width = Math.max(1, Math.round(img.naturalWidth * k)); cv.height = Math.max(1, Math.round(img.naturalHeight * k));
+      var g = cv.getContext('2d'); g.fillStyle = '#fff'; g.fillRect(0, 0, cv.width, cv.height); g.drawImage(img, 0, 0, cv.width, cv.height);
+      try { URL.revokeObjectURL(url); } catch (x) {}
+      cv.toBlob(function(b){
+        if (!b){ cb('No se pudo preparar la foto.'); return; }
+        if (b.size > 4.5 * 1024 * 1024){ cb('La foto es muy pesada aun achicada. Probá con otra.'); return; }
+        cb('', b, String(f.name || 'foto').replace(/\.[^.]+$/, '') + '.jpg');
+      }, 'image/jpeg', 0.85);
+    };
+    img.onerror = function(){ try { URL.revokeObjectURL(url); } catch (x) {} cb('Este navegador no puede abrir esa foto (' + (f.type || 'formato desconocido') + '). Pasala a JPG o mandá una captura.'); };
+    img.src = url;
+  }
   $('archivoPdf').addEventListener('change', function(){
     var f = this.files && this.files[0]; this.value = ''; if (!f) return;
     showErr('');
-    if (!/\.pdf$/i.test(f.name) && f.type !== 'application/pdf'){ showErr('Elegí un archivo PDF.'); return; }
-    if (f.size > 15 * 1024 * 1024){ showErr('El PDF es muy pesado (máximo 15 MB desde el hub).'); return; }
-    DOC.file = f; DOC.wa = cur;
-    var kb = f.size < 1024 * 1024 ? Math.max(1, Math.round(f.size / 1024)) + ' KB' : (f.size / 1048576).toFixed(1).replace('.', ',') + ' MB';
-    $('docT').textContent = '📄 ' + f.name + ' (' + kb + ')';
-    $('docbox').style.display = 'block';
+    var ext = ((String(f.name).match(/\.([a-z0-9]+)$/i) || [])[1] || '').toLowerCase();
+    var esFoto = /^image\//.test(f.type) || /^(jpe?g|png|webp|heic|heif|gif|bmp)$/.test(ext);
+    var wa = cur;
+    var mostrar = function(blob, nombre, mime, foto){
+      if (wa !== cur) return;
+      docCerrar();
+      DOC.file = blob; DOC.wa = wa; DOC.nombre = nombre; DOC.mime = mime;
+      $('docT').textContent = (foto ? '📷 ' : '📄 ') + nombre + ' (' + pesoTxt(blob.size) + ')';
+      if (foto){ var pv = $('docPrev'); pv.src = URL.createObjectURL(blob); pv.style.display = 'block'; }
+      $('docbox').style.display = 'block';
+    };
+    if (esFoto){ prepararFoto(f, function(err, blob, nombre){ if (err){ showErr(err); return; } mostrar(blob, nombre, blob.type || 'image/jpeg', true); }); return; }
+    if (!DOC_MIME[ext]){ showErr('Elegí una foto, un PDF o un archivo de Word o Excel.'); return; }
+    if (f.size > 15 * 1024 * 1024){ showErr('El archivo es muy pesado (máximo 15 MB desde el hub).'); return; }
+    mostrar(f, f.name, DOC_MIME[ext], false);
   });
   $('docEnviar').onclick = function(){
     if (!DOC.file || !DOC.wa) return;
-    if (DOC.wa !== cur){ showErr('Este PDF era para otro chat. Cancelalo o volvé a ese chat.'); return; }
-    var b = $('docEnviar'), wa = DOC.wa, f = DOC.file, texto = $('txt').value.trim();
+    if (DOC.wa !== cur){ showErr('Este archivo era para otro chat. Cancelalo o volvé a ese chat.'); return; }
+    var b = $('docEnviar'), wa = DOC.wa, f = DOC.file, nombre = DOC.nombre, mime = DOC.mime, texto = $('txt').value.trim();
+    var otra = function(msg){ b.disabled = false; b.textContent = 'Enviar archivo'; showErr(msg); };
     b.disabled = true; b.textContent = 'Enviando…'; showErr('');
     var fr = new FileReader();
     fr.onload = function(){
       var b64 = String(fr.result).split(',')[1] || '';
+      // manda un mensaje: no se reintenta solo (podría salir dos veces)
       run().withSuccessHandler(function(r){
-        if (!r || !r.ok){ b.disabled = false; b.textContent = 'Enviar PDF'; showErr((r && r.error) || 'No se pudo mandar el PDF.'); return; }
+        if (!r || !r.ok){ otra((r && r.error) || 'No se pudo mandar el archivo.'); return; }
         docCerrar();
         if (texto && $('txt').value.trim() === texto){ $('txt').value = ''; autosize(); }
         if (wa === cur) refresh();
-      }).withFailureHandler(function(e){ b.disabled = false; b.textContent = 'Enviar PDF'; showErr('No se pudo mandar el PDF: ' + ((e && e.message) || 'revisá la conexión') + '.'); })
-        .hubSendPdf(wa, b64, f.name, texto);
+      }).withFailureHandler(function(e){ otra('No se pudo mandar el archivo: ' + ((e && e.message) || 'revisá la conexión') + '. Fijate en el chat si salió antes de reintentar.'); })
+        .hubSendArchivo(wa, b64, nombre, mime, texto);
     };
-    fr.onerror = function(){ b.disabled = false; b.textContent = 'Enviar PDF'; showErr('No se pudo leer el archivo.'); };
+    fr.onerror = function(){ otra('No se pudo leer el archivo.'); };
     fr.readAsDataURL(f);
   };
 
@@ -1187,9 +1276,8 @@
     var c = chatInfo(); if (!c) return;
     var v = $('etiq').value, wa = c.wa_id, antes = etiquetaDe(c);
     ET_PEND[wa] = v; renderChats(chats); showErr('');
-    run().withSuccessHandler(function(r){
-      if (!r || !r.ok){ ET_PEND[wa] = antes; renderChats(chats); if (wa === cur) renderHead(); showErr((r && r.error) || 'No se pudo poner la etiqueta.'); }
-    }).withFailureHandler(function(){ ET_PEND[wa] = antes; renderChats(chats); if (wa === cur) renderHead(); showErr('No se pudo poner la etiqueta.'); }).hubSetEtiqueta(wa, v);
+    deFondo('etiqueta ' + wa, function(ok, mal){ run().withSuccessHandler(ok).withFailureHandler(mal).hubSetEtiqueta(wa, v); },
+      function(msg){ ET_PEND[wa] = antes; renderChats(chats); if (wa === cur) renderHead(); showErr('No se pudo poner la etiqueta' + (msg ? ': ' + msg : '') + '.'); }, true);
   };
   run().withSuccessHandler(function(l){ ETIQUETAS = l || []; renderChats(chats); if (cur) renderHead(); }).hubEtiquetas();
 

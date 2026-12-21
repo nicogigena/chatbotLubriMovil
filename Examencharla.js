@@ -395,7 +395,7 @@ function charlaCorrer() {
       const c = { wa_id: CH_WA, zona: e.zona || '', datos: JSON.stringify(e.td || {}), ia_turnos: e.turnos == null ? 1 : e.turnos, plantilla: e.plantilla || '' };
       const system = systemIA_(c, true);
       if (!system) throw new Error('Falta la hoja Reglas o Conocimiento.');
-      const pl = { model: mod.id, max_tokens: IA_MAX_TOKENS, system: system, tools: [IA_TOOL], tool_choice: { type: 'auto' }, messages: chMsgs_(e.m) };
+      const pl = { model: mod.id, max_tokens: IA_MAX_TOKENS, system: system, tools: [iaTool_()], tool_choice: { type: 'auto' }, messages: chMsgs_(e.m) };
       if (mod.effort) pl.output_config = { effort: mod.effort };
       return { url: 'https://api.anthropic.com/v1/messages', method: 'post', contentType: 'application/json', muteHttpExceptions: true,
         headers: { 'x-api-key': prop_('ANTHROPIC_KEY'), 'anthropic-version': '2023-06-01' }, payload: JSON.stringify(pl) };
