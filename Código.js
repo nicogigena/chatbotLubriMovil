@@ -43,7 +43,7 @@
  *   humano  atendés vos desde el hub, el bot no contesta
  */
 
-const BOT_VERSION = '3.24.1'; // se ve abriendo la URL pública del bot en una ventana de incógnito
+const BOT_VERSION = '3.25.0'; // se ve abriendo la URL pública del bot en una ventana de incógnito
 const API_VERSION = 'v27.0'; // usá la misma versión que ya te funciona
 const TZ = 'America/Argentina/Buenos_Aires';
 const VENTANA_MS = 24 * 3600 * 1000;      // ventana de atención de WhatsApp
@@ -663,9 +663,11 @@ function onInbound_(ctx, m, p) {
     return;
   }
   // "Gracias", "ok", "dale": si lo último fue un mensaje del bot sin pregunta, no se contesta con texto (cada mensaje se cobra): se reacciona con 👍
-  if (p.tipo === 'text' && soloCortesia_(p.texto)) {
+  // Un "si", "si si" o "bueno" también, pero solo si ese mensaje tampoco traía botones (ahí un "sí" puede ser una respuesta)
+  if (p.tipo === 'text') {
     const uo = ultimoOut_(c.wa_id);
-    if (uo && uo.a === 'bot' && String(uo.t).indexOf('?') < 0 && reaccionCortesia_(c.wa_id, m.id)) return;
+    const sinPregunta = !!uo && uo.a === 'bot' && String(uo.t).indexOf('?') < 0;
+    if (sinPregunta && soloCortesia_(p.texto, !CON_BOTONES_RE.test(String(uo.t))) && reaccionCortesia_(c.wa_id, m.id)) return;
   }
   if (c.estado === 'humano') {
     if (now - (Number(c.ultima_notif_ts) || 0) > NOTIF_MIN_MS) notify_(ctx, 'Mensaje nuevo', p);
@@ -742,6 +744,14 @@ function onInbound_(ctx, m, p) {
   }
   if (c.estado === 'ficha') {
     if (frustracionOfrecer_(ctx, p)) return;
+    if (p.tipo === 'text') { // "por ahora no", "más adelante te aviso": se lo despide y el chat vuelve al bot (sin IA, sin precio y sin recordatorio)
+      const ub = ultimoOut_(c.wa_id);
+      if (ahoraNo_(p.texto, !!ub && ub.a === 'bot' && String(ub.t).indexOf('?') < 0)) {
+        c.estado = 'bot';
+        botText_(ctx, txt_('focos_no'));
+        return;
+      }
+    }
     pedirIA_(ctx, p);
     return;
   }
@@ -1384,6 +1394,11 @@ function fichaStep_(ctx, p) {
       if (r.respuesta) botText_(ctx, r.respuesta);
       return;
     }
+    // La IA repite lo último que salió y no pregunta nada (otra despedida): 👍 en vez de otro mensaje cobrado, y el chat vuelve al bot
+    if (!r.datos.ofrecer_datos && repiteUltimo_(c.wa_id, r.respuesta) && reaccionCortesia_(c.wa_id, c.ultimo_in_id)) {
+      c.estado = 'bot';
+      return;
+    }
     if (r.datos.ofrecer_datos && r.respuesta) botSalida_(ctx, r.respuesta, true);
     else if (r.datos.ofrecer_info && r.respuesta) botSalida_(ctx, r.respuesta);
     else if (r.respuesta) botText_(ctx, r.respuesta);
@@ -1807,7 +1822,8 @@ function actualizarTextoMsg_(msgId, texto) {
 
 /**
  * Cada hora (disparador): a quien dejó la ficha a medias, un recordatorio a las ~20 h de su último mensaje.
- * Va dentro de la ventana de 24 h, así que es gratis. Una sola vez por charla, de 9 a 20 h, y solo si la última palabra la tiene el bot.
+ * Va dentro de la ventana de 24 h, así que es gratis. De 9 a 20 h, y solo si la última palabra la tiene el bot y dejó algo pendiente
+ * (una pregunta o botones). Una sola vez por charla: aunque el cliente conteste y vuelva a quedar a medias, no se le repite.
  */
 function recordatorios() {
   const lock = LockService.getScriptLock();
@@ -1830,6 +1846,8 @@ function recordatorios() {
       const inTs = Number(c.ultimo_in_ts) || 0, recTs = Number(c.recordatorio_ts) || 0;
       const gap = now - inTs;
       if (!inTs || recTs >= inTs || gap < 20 * 3600 * 1000 || gap >= 23.5 * 3600 * 1000) return;
+      if (recTs && recTs >= (Number(c.sesion_ts) || 0)) return; // ya se le recordó en esta charla
+      if (!ultimoBotPregunta_(c.wa_id)) return; // el bot se había despedido: no hay nada que recordar
       const ctx = { c: c, row: i + 2, sh: sh };
       botText_(ctx, txt_('recordatorio'));
       c.recordatorio_ts = now;
@@ -2653,13 +2671,64 @@ const CORTESIA_PAL = ['muchas', 'muchisimas', 'mil', 'de', 'nada', 'a', 'vos', '
   'buen', 'buena', 'dia', 'dias', 'tarde', 'tardes', 'noche', 'noches', 'todo', 'ahi', 'entonces', 'si', 'bueno', 'espero', 'quedo', 'atento', 'aviso', 'hablamos', 'jaja', 'jajaja', 'y', 'por'];
 const CORTESIA_EMOJI = /👍|🙏|🙌|👌|😊|🙂|❤|💪|🤝|😁|😀/;
 
-/** "Gracias", "ok", "dale, mil gracias", "👍": un mensaje que no pide nada. Con una pregunta o un número ya no lo es. */
-function soloCortesia_(t) {
+const CORTESIA_SI = /^(si+|sisi|sip|see+|bueno|bien|buenisimo|claro|entendido|entendi|acuerdo)$/;
+const CON_BOTONES_RE = /\[[^\]]*\|[^\]]*\]\s*$/; // así queda anotado un mensaje con botones: "texto [Uno | Dos]"
+
+/** "Gracias", "ok", "dale, mil gracias", "👍": un mensaje que no pide nada. Con una pregunta o un número ya no lo es.
+ *  Con sinPregunta (lo último del bot no preguntaba ni ofrecía botones), también "si", "si si", "bueno", "de acuerdo". */
+function soloCortesia_(t, sinPregunta) {
   const s = String(t || '').trim();
   if (!s || s.length > 80 || /[?¿\d]/.test(s)) return false;
   const pal = norm_(s).split(' ').filter(Boolean);
   if (!pal.length) return CORTESIA_EMOJI.test(s);
-  return pal.length <= 10 && pal.some(function (p) { return CORTESIA_CLAVE.test(p); }) && pal.every(function (p) { return CORTESIA_CLAVE.test(p) || CORTESIA_PAL.indexOf(p) >= 0; });
+  const clave = function (p) { return CORTESIA_CLAVE.test(p) || (!!sinPregunta && CORTESIA_SI.test(p)); };
+  return pal.length <= 10 && pal.some(clave) && pal.every(function (p) { return clave(p) || CORTESIA_PAL.indexOf(p) >= 0; });
+}
+
+/**
+ * "Por ahora no pero agendé", "más adelante te aviso", "lo voy a pensar": el cliente frena la consulta. Se lo despide sin llamar a la IA
+ * (que le contestaba con el precio) y el chat vuelve al bot, así no le llega el recordatorio del día siguiente.
+ * Un "por ahora no" solo puede ser la respuesta a una pregunta por el auto ("¿pierde aceite?"): vale únicamente si el bot no había preguntado nada.
+ */
+const AHORA_NO_COLA = '(ya )?(te |lo |los |la |me )?(agende|agendo|agendado|agende el numero|agendo el numero|guardo el numero|guarde el numero|guardo el contacto|aviso|escribo|llamo|gracias|muchas gracias|igual gracias|cualquier cosa (te |le |les )?(aviso|escribo|llamo))';
+const AHORA_NO_SOLO = /^(no )?(por ahora|por el momento|de momento) no( gracias| muchas gracias)?$/;
+const AHORA_NO_RE = new RegExp('^(no )?(por ahora|por el momento|de momento) no( gracias| muchas gracias)?( pero| igual| y)* ' + AHORA_NO_COLA + '$');
+const MAS_ADELANTE_RE = new RegExp('^(no )?(bueno |dale |ok |gracias )?(mas adelante|en otro momento|otro dia|((despues|luego|cualquier cosa) (te |le |les )?(aviso|escribo|llamo|confirmo))|lo voy a pensar|lo tengo que pensar|lo pienso|lo pienso y (te |le |les )?aviso)( (te |le |les )?(aviso|escribo|llamo|confirmo))?( gracias| muchas gracias)?$');
+function ahoraNo_(t, sinPregunta) {
+  const s = norm_(t);
+  if (!s || s.length > 70 || /[?¿\d]/.test(String(t))) return false;
+  return AHORA_NO_RE.test(s) || MAS_ADELANTE_RE.test(s) || (!!sinPregunta && AHORA_NO_SOLO.test(s));
+}
+
+/** La respuesta de la IA no pregunta nada y dice casi lo mismo que lo último que mandó el bot ("Genial, cualquier cosa estoy a disposición" otra vez). */
+function repiteUltimo_(wa, respuesta) {
+  const r = String(respuesta || '');
+  if (!r.trim() || /[?¿]/.test(r) || r.length > 300) return false;
+  const uo = ultimoOut_(wa);
+  if (!uo || uo.a !== 'bot') return false;
+  const a = norm_(r).split(' ').filter(Boolean), b = norm_(String(uo.t).replace(CON_BOTONES_RE, '')).split(' ').filter(Boolean);
+  if (a.length < 3 || b.length < 3) return false;
+  const sa = {}, sb = {};
+  a.forEach(function (x) { sa[x] = 1; }); b.forEach(function (x) { sb[x] = 1; });
+  const ka = Object.keys(sa), kb = Object.keys(sb);
+  const comunes = ka.filter(function (x) { return sb[x]; }).length;
+  return comunes / (ka.length + kb.length - comunes) >= 0.7;
+}
+
+/** ¿El último mensaje del bot en este chat dejó algo pendiente (una pregunta o botones)? Lee la hoja Mensajes: ultimo_texto viene cortado. Ante la duda, true. */
+function ultimoBotPregunta_(wa) {
+  try {
+    const sh = sheet_('Mensajes'), last = sh.getLastRow();
+    if (last < 2) return true;
+    const from = Math.max(2, last - MAX_FILAS_LECTURA + 1);
+    const v = sh.getRange(from, 1, last - from + 1, 6).getValues();
+    for (let i = v.length - 1; i >= 0; i--) {
+      if (String(v[i][1]) !== String(wa) || v[i][2] !== 'out' || v[i][3] !== 'bot' || String(v[i][4]) === 'cola') continue;
+      const t = textoCelda_(v[i][5]);
+      return /\?/.test(t) || CON_BOTONES_RE.test(t);
+    }
+    return true;
+  } catch (e) { return true; }
 }
 
 /** Lo último que salió para este cliente: { a: autor (bot o nico), t: texto }, o null. */
