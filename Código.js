@@ -43,7 +43,7 @@
  *   humano  atendés vos desde el hub, el bot no contesta
  */
 
-const BOT_VERSION = '3.28.0'; // se ve abriendo la URL pública del bot en una ventana de incógnito
+const BOT_VERSION = '3.29.0'; // se ve abriendo la URL pública del bot en una ventana de incógnito
 const API_VERSION = 'v27.0'; // usá la misma versión que ya te funciona
 const TZ = 'America/Argentina/Buenos_Aires';
 const VENTANA_MS = 24 * 3600 * 1000;      // ventana de atención de WhatsApp
@@ -1177,7 +1177,7 @@ function iaLlamar_(wa, mod, system, tools, msgs, maxTokens, rol) {
   } catch (err) {
     console.error('IA: ' + err);
     try { sheet_('IA').appendRow([Date.now(), String(wa), 0, 0, 0, 'error', short_('HTTP ' + (res ? res.getResponseCode() : '?') + ' ' + (res ? res.getContentText() : String(err)), 300), mod.id, '', '', '', rol || '', fechaIA_(), ultimoCliente_(msgs)].map(sinFormula_)); } catch (e) {}
-    alerta_('ia_error', asunto, 'Error: ' + short_(res ? 'HTTP ' + res.getResponseCode() + ' ' + res.getContentText() : String(err), 300) + '\nSi dice "credit balance", te quedaste sin crédito en la Console de Anthropic.', 3600);
+    if (!gastoAparte_(wa)) alerta_('ia_error', asunto, 'Error: ' + short_(res ? 'HTTP ' + res.getResponseCode() + ' ' + res.getContentText() : String(err), 300) + '\nSi dice "credit balance", te quedaste sin crédito en la Console de Anthropic.', 3600);
     return null;
   }
   const u = (body && body.usage) || {};
@@ -1193,7 +1193,7 @@ function iaLlamar_(wa, mod, system, tools, msgs, maxTokens, rol) {
   } catch (e) {}
   if (!tool || !tool.input) {
     console.error('IA sin resultado: ' + (res ? res.getContentText().slice(0, 300) : ''));
-    alerta_('ia_error', asunto, 'Respuesta: ' + short_(res ? 'HTTP ' + res.getResponseCode() + ' ' + res.getContentText() : '?', 300) + '\nSi dice "credit balance", te quedaste sin crédito en la Console de Anthropic.', 3600);
+    if (!gastoAparte_(wa)) alerta_('ia_error', asunto, 'Respuesta: ' + short_(res ? 'HTTP ' + res.getResponseCode() + ' ' + res.getContentText() : '?', 300) + '\nSi dice "credit balance", te quedaste sin crédito en la Console de Anthropic.', 3600);
     return null;
   }
   return tool.input;
@@ -2043,6 +2043,8 @@ function actualizarTextoMsg_(msgId, texto) {
 function recordatorios() {
   try { if (Number(Utilities.formatDate(new Date(), TZ, 'H')) >= aMediasHora_()) consultasAMedias_(false); }
   catch (e) { console.error('a medias: ' + e); logError_('', 'a_medias', 'error', short_(String(e), 300)); }
+  try { if (typeof anDiario_ === 'function') anDiario_(); } // el análisis de chats de ayer, si ANALISIS_DIARIO = si (Analisis.js)
+  catch (e) { console.error('análisis diario: ' + e); logError_('', 'analisis', 'error', short_(String(e), 300)); }
   const lock = LockService.getScriptLock();
   if (!lock.tryLock(30000)) return;
   try {

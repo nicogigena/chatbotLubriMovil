@@ -89,7 +89,7 @@ function hojaNueva(nombre) {
  */
 function crear(opts) {
   opts = opts || {};
-  const b = { enviados: [], mails: [], ia: [], iaPedidos: [], gemini: [], logs: [], dormido: 0 };
+  const b = { enviados: [], mails: [], ia: [], iaPedidos: [], gemini: [], logs: [], disparadores: [], dormido: 0 };
   let desfase = (opts.ahora || Date.parse('2026-03-10T13:00:00Z')) - Date.now(); // por defecto, un martes a las 10 de la mañana en Bahía
   class Fecha extends Date {
     constructor() { if (arguments.length === 0) super(Date.now() + desfase); else super(...arguments); }
@@ -165,7 +165,12 @@ function crear(opts) {
     },
     MailApp: { sendEmail: function (a, asunto, cuerpo) { if (typeof a === 'object') b.mails.push({ para: a.to, asunto: a.subject, cuerpo: a.body || a.htmlBody || '' }); else b.mails.push({ para: a, asunto: asunto, cuerpo: cuerpo }); }, getRemainingDailyQuota: function () { return 100; } },
     Session: { getEffectiveUser: function () { return { getEmail: function () { return 'duenio@example.com'; } }; }, getActiveUser: function () { return { getEmail: function () { return b.usuario === undefined ? 'duenio@example.com' : b.usuario; } }; }, getScriptTimeZone: function () { return TZ_AR; } },
-    ScriptApp: { getProjectTriggers: function () { return []; }, newTrigger: function () { return nada(); }, deleteTrigger: function () {}, getService: function () { return { getUrl: function () { return 'https://example.com/hub'; } }; } },
+    ScriptApp: {
+      getProjectTriggers: function () { return b.disparadores.slice(); },
+      newTrigger: function (fn) { const d = { getHandlerFunction: function () { return fn; } }; ['timeBased', 'after', 'everyMinutes', 'everyHours', 'everyDays', 'atHour', 'at'].forEach(function (k) { d[k] = function () { return d; }; }); d.create = function () { b.disparadores.push(d); return d; }; return d; },
+      deleteTrigger: function (d) { const i = b.disparadores.indexOf(d); if (i >= 0) b.disparadores.splice(i, 1); },
+      getService: function () { return { getUrl: function () { return 'https://example.com/hub'; } }; }
+    },
     ContentService: { createTextOutput: function (t) { const o = { setMimeType: function () { return o; }, getContent: function () { return t; } }; return o; }, MimeType: { JSON: 'json', TEXT: 'text' } },
     HtmlService: nada(), DriveApp: nada(), Logger: { log: function () {} }
   };
